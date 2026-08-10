@@ -624,31 +624,76 @@ try {
 
             <!-- MÉTRICA GLOBAL: dias de produção programados -->
             <div id="metricas_globais" class="grid grid-cols-1 gap-3 mb-6">
-                <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-4">
-                    <span class="block text-[10px] font-bold uppercase tracking-widest text-indigo-700 mb-1">Dias de Produção Programados</span>
-                    <span class="block text-2xl font-black text-indigo-900" id="metrica_global_dias"><?= $dias_global !== null ? number_format($dias_global, 1, ',', '.') . ' dias' : '—' ?></span>
-                </div>
-            </div>
+    <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-4">
+        <span class="block text-[10px] font-bold uppercase tracking-widest text-indigo-700 mb-1">
+            Dias de Produção Programados
+        </span>
+
+        <div class="flex items-baseline gap-3">
+            <span class="text-2xl font-black text-indigo-900" id="metrica_global_dias">
+                <?= $dias_global !== null ? number_format($dias_global, 1, ',', '.') . ' dias' : '—' ?>
+            </span>
+
+            <span class="text-sm font-bold text-slate-500">
+                <?= number_format($pendente_global, 0, ',', '.') ?> unidades
+            </span>
+        </div>
+    </div>
+</div>
 
             <!-- MÉTRICA POR FÁBRICA: uma por fábrica, JS mostra só a da fábrica selecionada -->
-            <?php foreach ($fabricas as $fab): ?>
-                <div id="metricas_fabrica_<?= $fab ?>" class="metricas-fabrica hidden grid grid-cols-1 gap-3 mb-6">
-                    <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-4">
-                        <span class="block text-[10px] font-bold uppercase tracking-widest text-indigo-700 mb-1">Fábrica <?= $fab ?> · Dias de Produção Programados</span>
-                        <span class="block text-2xl font-black text-indigo-900"><?= $dias_por_fabrica[$fab] !== null ? number_format($dias_por_fabrica[$fab], 1, ',', '.') . ' dias' : '—' ?></span>
-                    </div>
-                </div>
-            <?php endforeach; ?>
+           <?php foreach ($fabricas as $fab): ?>
+    <div id="metricas_fabrica_<?= $fab ?>" class="metricas-fabrica hidden grid grid-cols-1 gap-3 mb-6">
+        <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-4">
+
+            <span class="block text-[10px] font-bold uppercase tracking-widest text-indigo-700 mb-1">
+                Fábrica <?= $fab ?> · Dias de Produção Programados
+            </span>
+
+            <div class="flex items-baseline gap-3">
+                <span class="text-2xl font-black text-indigo-900">
+                    <?= $dias_por_fabrica[$fab] !== null
+                        ? number_format($dias_por_fabrica[$fab], 1, ',', '.') . ' dias'
+                        : '—'
+                    ?>
+                </span>
+
+                <span class="text-sm font-bold text-slate-500">
+                    <?= number_format($pendente_por_fabrica[$fab] ?? 0, 0, ',', '.') ?> unidades
+                </span>
+            </div>
+
+        </div>
+    </div>
+<?php endforeach; ?>
 
             <!-- MÉTRICA POR LINHA: uma por linha, JS mostra só a da linha selecionada. -->
             <?php foreach ($linhas_dropdown as $l): $lid = $l['id']; ?>
-                <div id="metricas_linha_<?= $lid ?>" class="metricas-linha hidden grid grid-cols-1 gap-3 mb-6">
-                    <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-4">
-                        <span class="block text-[10px] font-bold uppercase tracking-widest text-indigo-700 mb-1">Linha <?= htmlspecialchars(strtoupper($l['login'])) ?> · Dias de Produção Programados</span>
-                        <span class="block text-2xl font-black text-indigo-900"><?= $dias_por_linha[$lid] !== null ? number_format($dias_por_linha[$lid], 1, ',', '.') . ' dias' : '—' ?></span>
-                    </div>
-                </div>
-            <?php endforeach; ?>
+    <div id="metricas_linha_<?= $lid ?>" class="metricas-linha hidden grid grid-cols-1 gap-3 mb-6">
+        <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-4">
+
+            <span class="block text-[10px] font-bold uppercase tracking-widest text-indigo-700 mb-1">
+                Linha <?= htmlspecialchars(strtoupper($l['login'])) ?> · Dias de Produção Programados
+            </span>
+
+            <div class="flex items-baseline gap-3">
+
+                <span class="text-2xl font-black text-indigo-900">
+                    <?= $dias_por_linha[$lid] !== null
+                        ? number_format($dias_por_linha[$lid], 1, ',', '.') . ' dias'
+                        : '—'
+                    ?>
+                </span>
+
+                <span class="text-sm font-bold text-slate-500">
+                    <?= number_format($pendente_por_linha[$lid] ?? 0, 0, ',', '.') ?> unidades
+                </span>
+
+            </div>
+
+        </div>
+    </div>
+<?php endforeach; ?>
 
             <div id="container_linhas" class="flex flex-wrap gap-2 mb-6 hidden">
                 <?php foreach ($linhas_dropdown as $l):
