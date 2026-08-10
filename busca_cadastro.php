@@ -5,7 +5,9 @@ require 'conexao.php';
 header('Content-Type: application/json');
 
 $tipo_acesso = $_SESSION['tipo_acesso'] ?? null;
-$eh_admin = $tipo_acesso === 'usuario' && ($_SESSION['setor'] ?? '') === 'ADMIN';
+// Nome da variável ficou "eh_admin" por causa do uso mais abaixo, mas
+// agora cobre ADMIN e PCP também (ambos têm acesso a Cadastros).
+$eh_admin = $tipo_acesso === 'usuario' && in_array($_SESSION['setor'] ?? '', ['ADMIN', 'PCP'], true);
 $eh_linha = $tipo_acesso === 'linha';
 
 if (!$eh_admin && !$eh_linha) {

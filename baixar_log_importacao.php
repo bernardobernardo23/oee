@@ -2,8 +2,8 @@
 session_start();
 require 'conexao.php';
 
-// Segurança: só ADMIN baixa logs de importação
-if (!isset($_SESSION['tipo_acesso']) || $_SESSION['tipo_acesso'] !== 'usuario' || $_SESSION['setor'] !== 'ADMIN') {
+// Segurança: ADMIN e PCP baixam logs de importação
+if (!isset($_SESSION['tipo_acesso']) || $_SESSION['tipo_acesso'] !== 'usuario' || !in_array($_SESSION['setor'], ['ADMIN', 'PCP'], true)) {
     header("Location: index.php");
     exit;
 }
