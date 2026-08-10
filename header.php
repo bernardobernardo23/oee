@@ -21,10 +21,12 @@ if ($sino_disponivel) {
 // abas no sino. Almoxarifado e Formulação continuam com lista única.
 $sino_com_abas = $sino_disponivel && ($_SESSION['tipo_acesso'] ?? '') === 'usuario' && in_array($_SESSION['setor'] ?? '', ['PCP', 'ADMIN'], true);
 
-// Admin acessa todos os módulos direto pelo header -- os outros setores
-// continuam restritos à própria tela (a segurança de cada página já
-// bloqueia quem não é ADMIN/PCP mesmo se tentar acessar a URL direto).
-$eh_admin_nav = ($_SESSION['tipo_acesso'] ?? '') === 'usuario' && ($_SESSION['setor'] ?? '') === 'ADMIN';
+// Admin acessa todos os módulos direto pelo header. PCP agora também
+// tem acesso ao módulo de Cadastros (produtos/insumos), então entra
+// no mesmo menu -- só sem o Dashboard Gerencial, que continua sendo
+// uma visão exclusiva do Admin.
+$setor_sessao = $_SESSION['setor'] ?? '';
+$eh_admin_nav = ($_SESSION['tipo_acesso'] ?? '') === 'usuario' && in_array($setor_sessao, ['ADMIN', 'PCP'], true);
 $modulos_admin = [
     ['label' => 'Dashboard Gerencial', 'href' => 'dashboard_admin.php', 'icone' => 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z'],
     ['label' => 'Programação (PCP)', 'href' => 'programacao_pcp.php', 'icone' => 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2'],
@@ -32,6 +34,11 @@ $modulos_admin = [
     ['label' => 'Formulação', 'href' => 'formulacao.php', 'icone' => 'M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2z'],
     ['label' => 'Cadastros', 'href' => 'cadastros.php', 'icone' => 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2'],
 ];
+if ($setor_sessao === 'PCP') {
+    // PCP não vê o Dashboard Gerencial no menu -- fica só com os
+    // módulos operacionais + Cadastros.
+    $modulos_admin = array_values(array_filter($modulos_admin, fn($m) => $m['href'] !== 'dashboard_admin.php'));
+}
 $contadores_categoria_inicial = ['separadas' => 0, 'formuladas' => 0, 'produzidas' => 0, 'outras' => 0];
 if ($sino_com_abas) {
     try {

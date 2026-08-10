@@ -7,7 +7,7 @@ require_once 'notificacoes.php';
 // 1. SEGURANÇA E CONTROLE DE ACESSO
 // ========================================================================
 // Apenas usuários corporativos com perfil ADMIN podem aceder ao Master Data
-if (!isset($_SESSION['tipo_acesso']) || $_SESSION['tipo_acesso'] !== 'usuario' || $_SESSION['setor'] !== 'ADMIN') {
+if (!isset($_SESSION['tipo_acesso']) || $_SESSION['tipo_acesso'] !== 'usuario' || !in_array($_SESSION['setor'], ['ADMIN', 'PCP'], true)) {
     header("Location: index.php");
     exit;
 }

@@ -9,7 +9,11 @@ if (!isset($_SESSION['tipo_acesso']) || $_SESSION['tipo_acesso'] !== 'usuario' |
     header("Location: index.php");
     exit;
 }
-
+try {
+    $assinatura_inicial = $pdo->query("SELECT MAX(atualizado_em) FROM ordens_producao")->fetchColumn();
+} catch (PDOException $e) {
+    $assinatura_inicial = null;
+}
 $mensagem = '';
 $tipo_msg = '';
 
@@ -289,7 +293,8 @@ try {
     // pra sinalizar nas abas quem realmente tem trabalho pendente aqui.
     $linhas_pendentes_almox = array_column(
         $pdo->query("SELECT linha_id, COUNT(*) as qtd FROM ordens_producao WHERE status IN ('PROGRAMADO', 'AGUARDANDO ALMOXARIFADO', 'PENDENCIA') AND linha_id IS NOT NULL GROUP BY linha_id")->fetchAll(PDO::FETCH_ASSOC),
-        'qtd', 'linha_id'
+        'qtd',
+        'linha_id'
     );
     $fabricas_pendentes_almox = array_column(
         $pdo->query("
@@ -299,7 +304,8 @@ try {
             WHERE op.status IN ('PROGRAMADO', 'AGUARDANDO ALMOXARIFADO', 'PENDENCIA')
             GROUP BY l.fabrica
         ")->fetchAll(PDO::FETCH_ASSOC),
-        'qtd', 'fabrica'
+        'qtd',
+        'fabrica'
     );
 
     // Mesma paleta de status usada em programacao_pcp.php -- render_op_card()
@@ -386,17 +392,36 @@ try {
     <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;900&display=swap" rel="stylesheet">
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
-        tailwind.config = { theme: { extend: { fontFamily: { sans: ['Montserrat', 'sans-serif'] } } } }
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Montserrat', 'sans-serif']
+                    }
+                }
+            }
+        }
     </script>
     <style>
-        dialog[open] { display: flex; flex-direction: column; }
+        dialog[open] {
+            display: flex;
+            flex-direction: column;
+        }
     </style>
 </head>
 
 <body class="bg-slate-50 min-h-screen font-sans pb-12 text-slate-800">
 
     <?php include 'header.php'; ?>
-
+    <div id="faixa_atualizacoes" class="hidden bg-blue-600 text-white rounded-xl px-4 py-3 shadow-lg flex items-center justify-between gap-3 mb-4">
+        <span class="text-sm font-bold flex items-center gap-2">
+            <svg class="w-4 h-4 animate-spin" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+            </svg>
+            Há atualizações mais recentes de outros usuários nessa tela.
+        </span>
+        <button type="button" onclick="window.location.reload()" class="bg-white text-blue-700 font-black text-xs px-3 py-1.5 rounded-lg hover:bg-blue-50 transition-colors shrink-0">Atualizar agora</button>
+    </div>
     <div class="max-w-6xl mx-auto px-4 space-y-6">
 
         <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
@@ -539,74 +564,152 @@ try {
             </div>
 
             <div class="bg-white rounded-xl shadow-sm border border-slate-200/60 overflow-hidden mt-4">
-                <div class="p-4 bg-slate-50 border-b border-slate-200 flex justify-between items-center">
-                    <h3 class="text-sm font-bold text-slate-700">Histórico Completo de Liberações</h3>
-                    <span id="contador_hist_visivel" class="text-xs font-semibold text-slate-400"><?= count($historico_ops) ?> registro(s)</span>
-                </div>
-                <div class="overflow-x-auto">
-                    <table class="w-full text-left text-sm border-collapse">
-                        <thead class="bg-white border-b border-slate-200 text-slate-500 text-[11px] uppercase tracking-wider font-bold">
-                            <tr>
-                                <th class="p-4">Data Programado</th>
-                                <th class="p-4">Data Separação</th>
-                                <th class="p-4">OP Sistema</th>
-                                <th class="p-4">Destino</th>
-                                <th class="p-4">Conferente</th>
-                                <th class="p-4">Status Geral</th>
-                            </tr>
-                        </thead>
-                        <tbody class="divide-y divide-slate-100 font-medium text-slate-700" id="corpo_tabela_historico">
-                            <?php if (empty($historico_ops)): ?>
-                                <tr>
-                                    <td colspan="6" class="p-6 text-center text-slate-400">Nenhum registro encontrado no histórico.</td>
-                                </tr>
-                            <?php else: ?>
-                                <?php foreach ($historico_ops as $h):
-                                    $status_limpo = normalizaStatus($h['status']);
+    <div class="p-4 bg-slate-50 border-b border-slate-200 flex justify-between items-center">
+        <h3 class="text-sm font-bold text-slate-700">Histórico Completo de Liberações</h3>
+        <span id="contador_hist_visivel" class="text-xs font-semibold text-slate-400"><?= count($historico_ops) ?> registro(s)</span>
+    </div>
+    <div class="overflow-x-auto">
+        <table class="w-full text-left text-sm border-collapse">
+            <thead class="bg-white border-b border-slate-200 text-slate-500 text-[11px] uppercase tracking-wider font-bold">
+                <tr>
+                    <th class="p-4 cursor-pointer hover:bg-slate-50 hover:text-slate-800 select-none group transition-colors" onclick="ordenarTabela(0, 'data')">
+                        Data Programado <span class="text-slate-300 group-hover:text-blue-500 ml-1">↕</span>
+                    </th>
+                    <th class="p-4 cursor-pointer hover:bg-slate-50 hover:text-slate-800 select-none group transition-colors" onclick="ordenarTabela(1, 'data')">
+                        Data Separação <span class="text-slate-300 group-hover:text-blue-500 ml-1">↕</span>
+                    </th>
+                    <th class="p-4">OP Sistema</th>
+                    <th class="p-4 cursor-pointer hover:bg-slate-50 hover:text-slate-800 select-none group transition-colors" onclick="ordenarTabela(3, 'texto')">
+                        Destino <span class="text-slate-300 group-hover:text-blue-500 ml-1">↕</span>
+                    </th>
+                    <th class="p-4">Conferente</th>
+                    <th class="p-4">Status Geral</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100 font-medium text-slate-700" id="corpo_tabela_historico">
+                <?php if (empty($historico_ops)): ?>
+                    <tr>
+                        <td colspan="6" class="p-6 text-center text-slate-400">Nenhum registro encontrado no histórico.</td>
+                    </tr>
+                <?php else: ?>
+                    <?php foreach ($historico_ops as $h):
+                        $status_limpo = normalizaStatus($h['status']);
 
-                                    $bg_badge = 'bg-slate-100 text-slate-600 border-slate-200';
-                                    if ($status_limpo == 'AGUARDANDO FORMULACAO')   $bg_badge = 'bg-purple-50 text-purple-700 border-purple-200';
-                                    if ($status_limpo == 'AGUARDANDO ALMOXARIFADO') $bg_badge = 'bg-cyan-50 text-cyan-700 border-cyan-200';
-                                    if ($status_limpo == 'AGUARDANDO INICIO')       $bg_badge = 'bg-amber-50 text-amber-700 border-amber-200';
-                                    if ($status_limpo == 'PRODUCAO INICIADA')       $bg_badge = 'bg-blue-50 text-blue-700 border-blue-200';
-                                    if ($status_limpo == 'PRODUCAO FINALIZADA')     $bg_badge = 'bg-emerald-50 text-emerald-700 border-emerald-200';
-                                    if ($status_limpo == 'PAUSADO')                 $bg_badge = 'bg-red-50 text-red-700 border-red-200';
-                                    if ($status_limpo == 'CANCELADO')               $bg_badge = 'bg-slate-200 text-slate-700 border-slate-300';
+                        $bg_badge = 'bg-slate-100 text-slate-600 border-slate-200';
+                        if ($status_limpo == 'AGUARDANDO FORMULACAO')   $bg_badge = 'bg-purple-50 text-purple-700 border-purple-200';
+                        if ($status_limpo == 'AGUARDANDO ALMOXARIFADO') $bg_badge = 'bg-cyan-50 text-cyan-700 border-cyan-200';
+                        if ($status_limpo == 'AGUARDANDO INICIO')       $bg_badge = 'bg-amber-50 text-amber-700 border-amber-200';
+                        if ($status_limpo == 'PRODUCAO INICIADA')       $bg_badge = 'bg-blue-50 text-blue-700 border-blue-200';
+                        if ($status_limpo == 'PRODUCAO FINALIZADA')     $bg_badge = 'bg-emerald-50 text-emerald-700 border-emerald-200';
+                        if ($status_limpo == 'PAUSADO')                 $bg_badge = 'bg-red-50 text-red-700 border-red-200';
+                        if ($status_limpo == 'CANCELADO')               $bg_badge = 'bg-slate-200 text-slate-700 border-slate-300';
 
-                                    $status_display = str_replace(['PRODUCAO', 'FORMULACAO'], ['PRODUÇÃO', 'FORMULAÇÃO'], $status_limpo);
-                                ?>
-                                    <tr class="linha-historico hover:bg-slate-50 transition-colors"
-                                        data-op="<?= strtolower(htmlspecialchars($h['op_sistema'])) ?>"
-                                        data-linha="<?= strtolower(htmlspecialchars($h['linha_nome'] ?? '')) ?>"
-                                        data-conferente="<?= strtolower(htmlspecialchars($h['nome_separador'] ?? '')) ?>">
-                                        <td class="p-4 text-slate-500"><?= date('d/m/Y', strtotime($h['data_planejada'])) ?></td>
-                                        <td class="p-4 text-slate-500">
-                                            <div class="font-bold text-slate-800">
-                                                <?= $h['data_separacao'] ? date('d/m/Y', strtotime($h['data_separacao'])) : date('d/m/Y', strtotime($h['data_planejada'])) ?>
-                                            </div>
-                                            <div class="text-[15px] font-bold uppercase flex items-center gap-1">
-                                                <?= $h['data_separacao'] ? date('H:i', strtotime($h['data_separacao'])) : '--:--' ?>
-                                            </div>
-                                        </td>
-                                        <td class="p-4 font-bold text-slate-900"><?= htmlspecialchars($h['op_sistema']) ?></td>
-                                        <td class="p-4 text-xs font-bold text-purple-600 uppercase"><?= htmlspecialchars($h['linha_nome'] ?? 'Ñ definida') ?></td>
-                                        <td class="p-4 font-bold text-slate-700 capitalize"><?= htmlspecialchars($h['nome_separador'] ?? '—') ?></td>
-                                        <td class="p-4">
-                                            <span class="px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-widest border <?= $bg_badge ?> shadow-sm"><?= $status_display ?></span>
-                                        </td>
-                                    </tr>
-                                <?php endforeach; ?>
-                            <?php endif; ?>
-                        </tbody>
-                    </table>
-                    <div id="msg_hist_vazio" class="hidden p-6 text-center text-slate-400 text-sm">Nenhum registro corresponde aos filtros aplicados.</div>
-                </div>
-            </div>
+                        $status_display = str_replace(['PRODUCAO', 'FORMULACAO'], ['PRODUÇÃO', 'FORMULAÇÃO'], $status_limpo);
+                    ?>
+                        <tr class="linha-historico hover:bg-slate-50 transition-colors"
+                            data-op="<?= strtolower(htmlspecialchars($h['op_sistema'])) ?>"
+                            data-linha="<?= strtolower(htmlspecialchars($h['linha_nome'] ?? '')) ?>"
+                            data-conferente="<?= strtolower(htmlspecialchars($h['nome_separador'] ?? '')) ?>">
+                            
+                            <!-- Adicionado data-valor com a data original para ordenação correta -->
+                            <td class="p-4 text-slate-500" data-valor="<?= $h['data_planejada'] ?>">
+                                <?= date('d/m/Y', strtotime($h['data_planejada'])) ?>
+                            </td>
+                            
+                            <!-- Adicionado data-valor com a data/hora original para ordenação correta -->
+                            <td class="p-4 text-slate-500" data-valor="<?= $h['data_separacao'] ? $h['data_separacao'] : $h['data_planejada'] ?>">
+                                <div class="font-bold text-slate-800">
+                                    <?= $h['data_separacao'] ? date('d/m/Y', strtotime($h['data_separacao'])) : date('d/m/Y', strtotime($h['data_planejada'])) ?>
+                                </div>
+                                <div class="text-[15px] font-bold uppercase flex items-center gap-1">
+                                    <?= $h['data_separacao'] ? date('H:i', strtotime($h['data_separacao'])) : '--:--' ?>
+                                </div>
+                            </td>
+                            
+                            <td class="p-4 font-bold text-slate-900">
+                                <?= htmlspecialchars($h['op_sistema']) ?>
+                            </td>
+                            
+                            <!-- Adicionado data-valor com o nome da linha para ordenação correta -->
+                            <td class="p-4 text-xs font-bold text-purple-600 uppercase" data-valor="<?= htmlspecialchars($h['linha_nome'] ?? '') ?>">
+                                <?= htmlspecialchars($h['linha_nome'] ?? 'Ñ definida') ?>
+                            </td>
+                            
+                            <td class="p-4 font-bold text-slate-700 capitalize">
+                                <?= htmlspecialchars($h['nome_separador'] ?? '—') ?>
+                            </td>
+                            
+                            <td class="p-4">
+                                <span class="px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-widest border <?= $bg_badge ?> shadow-sm"><?= $status_display ?></span>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            </tbody>
+        </table>
+        <div id="msg_hist_vazio" class="hidden p-6 text-center text-slate-400 text-sm">Nenhum registro corresponde aos filtros aplicados.</div>
+    </div>
+</div>
         </div>
 
     </div>
 
     <script>
+        let direcoesOrdenacao = {};
+
+    function ordenarTabela(indiceColuna, tipo) {
+        const tbody = document.getElementById('corpo_tabela_historico');
+        const linhas = Array.from(tbody.querySelectorAll('tr.linha-historico'));
+
+        // Alterna entre ordem Crescente (true) e Decrescente (false)
+        direcoesOrdenacao[indiceColuna] = !direcoesOrdenacao[indiceColuna];
+        const ascendente = direcoesOrdenacao[indiceColuna];
+
+        linhas.sort((a, b) => {
+            const valorA = a.children[indiceColuna].getAttribute('data-valor') || '';
+            const valorB = b.children[indiceColuna].getAttribute('data-valor') || '';
+
+            if (tipo === 'data') {
+                // Converte as datas brutas em timestamp para garantir uma comparação matemática perfeita
+                const dataA = new Date(valorA || '1970-01-01').getTime();
+                const dataB = new Date(valorB || '1970-01-01').getTime();
+                return ascendente ? dataA - dataB : dataB - dataA;
+            } else {
+                // Ordenação alfabética para textos (ex: Destino)
+                return ascendente ? valorA.localeCompare(valorB) : valorB.localeCompare(valorA);
+            }
+        });
+
+        // Reinsere as linhas no HTML já ordenadas instantaneamente
+        linhas.forEach(linha => tbody.appendChild(linha));
+    }   
+        let assinaturaConhecida = <?= json_encode($assinatura_inicial) ?>;
+        const INTERVALO_POLLING_MS = 25000;
+
+        function usuarioEstaOcupado() {
+            if (document.querySelector('dialog[open]')) return true;
+            const ae = document.activeElement;
+            if (ae && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName)) return true;
+            return false;
+        }
+
+        async function verificarAtualizacoes() {
+            if (!document.getElementById('faixa_atualizacoes').classList.contains('hidden')) return;
+            try {
+                const resp = await fetch('almox_checar_atualizacoes.php');
+                const dados = await resp.json();
+                if (!dados.ok) return;
+                if (dados.assinatura && dados.assinatura !== assinaturaConhecida) {
+                    if (usuarioEstaOcupado()) {
+                        document.getElementById('faixa_atualizacoes').classList.remove('hidden');
+                    } else {
+                        window.location.reload();
+                    }
+                }
+            } catch (e) {}
+        }
+
+        setInterval(verificarAtualizacoes, INTERVALO_POLLING_MS);
         <?php render_op_card_scripts(); ?>
 
         function mudarAba(abaId) {

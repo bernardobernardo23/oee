@@ -7,7 +7,11 @@ if (!isset($_SESSION['linha_id']) || ($_SESSION['tipo_acesso'] ?? null) !== 'lin
     exit;
 }
 $linha_logada_id = (int)$_SESSION['linha_id'];
-
+try {
+    $assinatura_inicial = $pdo->query("SELECT MAX(atualizado_em) FROM ordens_producao")->fetchColumn();
+} catch (PDOException $e) {
+    $assinatura_inicial = null;
+}
 try {
     $motivos = $pdo->query("SELECT id, codigo, descricao FROM motivos_parada ORDER BY descricao")->fetchAll(PDO::FETCH_ASSOC);
 
@@ -150,7 +154,15 @@ try {
 <body class="bg-slate-100 min-h-screen font-sans pb-12">
 
     <?php include 'header.php'; ?>
-
+    <div id="faixa_atualizacoes" class="hidden bg-blue-600 text-white rounded-xl px-4 py-3 shadow-lg flex items-center justify-between gap-3 mb-4">
+        <span class="text-sm font-bold flex items-center gap-2">
+            <svg class="w-4 h-4 animate-spin" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+            </svg>
+            Há atualizações mais recentes de outros usuários nessa tela.
+        </span>
+        <button type="button" onclick="window.location.reload()" class="bg-white text-blue-700 font-black text-xs px-3 py-1.5 rounded-lg hover:bg-blue-50 transition-colors shrink-0">Atualizar agora</button>
+    </div>
     <div class="max-w-5xl mx-auto px-4 mt-8">
 
         <?php if (isset($_GET['sucesso'])): ?>
@@ -413,7 +425,7 @@ try {
                                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
                                 </svg>
-                                Não vai terminar essa OP hoje? Declare parcialmente a produção 
+                                Não vai terminar essa OP hoje? Declare parcialmente a produção
                             </button>
                         </div>
                         <div class="text-center mt-2">
@@ -934,6 +946,34 @@ try {
         // o elemento não existe na tela "Máquina Parada", por isso o
         // if guarda contra erro nula ali).
         // ==========================================
+        let assinaturaConhecida = <?= json_encode($assinatura_inicial) ?>;
+        const INTERVALO_POLLING_MS = 25000;
+
+        function usuarioEstaOcupado() {
+            if (document.querySelector('dialog[open]')) return true;
+            const ae = document.activeElement;
+            if (ae && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName)) return true;
+            return false;
+        }
+
+        async function verificarAtualizacoes() {
+            if (!document.getElementById('faixa_atualizacoes').classList.contains('hidden')) return;
+            try {
+                const resp = await fetch('formulacao_checar_atualizacoes.php');
+                const dados = await resp.json();
+                if (!dados.ok) return;
+                if (dados.assinatura && dados.assinatura !== assinaturaConhecida) {
+                    if (usuarioEstaOcupado()) {
+                        document.getElementById('faixa_atualizacoes').classList.remove('hidden');
+                    } else {
+                        window.location.reload();
+                    }
+                }
+            } catch (e) {}
+        }
+
+        setInterval(verificarAtualizacoes, INTERVALO_POLLING_MS);
+
         function atualizarRelogioTurno() {
             const el = document.getElementById('relogio_turno');
             if (!el) return;

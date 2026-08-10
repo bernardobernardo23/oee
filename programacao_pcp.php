@@ -68,6 +68,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['op_sistema'])) {
         $observacao     = trim($_POST['observacao'] ?? '');
         $criador_id     = $_SESSION['usuario_id'];
 
+        // Verifica se já existe uma OP com esse número ANTES de tentar
+        // inserir. Se a que existe está CANCELADA, ela não deve travar o
+        // reaproveitamento do número -- renomeia ela (mantém o histórico
+        // intacto, só libera o número) em vez de bloquear. Se a que
+        // existe estiver em qualquer outro status (ativa de verdade),
+        // bloqueia como já fazia antes.
+        $stmt_check_dup = $pdo->prepare("SELECT id, status FROM ordens_producao WHERE op_sistema = ?");
+        $stmt_check_dup->execute([$op_sistema]);
+        $dup = $stmt_check_dup->fetch(PDO::FETCH_ASSOC);
+
+        if ($dup) {
+            if (normalizaStatus($dup['status']) === 'CANCELADO') {
+                $novo_nome_antiga = $op_sistema . '-CANC-' . $dup['id'];
+                $pdo->prepare("UPDATE ordens_producao SET op_sistema = ? WHERE id = ?")->execute([$novo_nome_antiga, $dup['id']]);
+            } else {
+                throw new Exception("A OP '{$op_sistema}' já existe e está com status \"{$dup['status']}\" -- não pode reaproveitar o número enquanto ela não for cancelada.");
+            }
+        }
+
         $stmt_prox = $pdo->prepare("SELECT COALESCE(MAX(ordem_fila), 0) + 1 FROM ordens_producao WHERE linha_id = ?");
         $stmt_prox->execute([$linha_id]);
         $proxima_ordem = $stmt_prox->fetchColumn();
@@ -95,9 +114,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['op_sistema'])) {
 
         $_SESSION['flash_mensagem'] = "Ordem de Produção {$op_sistema} programada com sucesso!";
         $_SESSION['flash_tipo'] = 'sucesso';
-    } catch (PDOException $e) {
-        $pdo->rollBack();
-        $_SESSION['flash_mensagem'] = $e->getCode() == 23000 ? "Erro: A OP '{$op_sistema}' já existe." : "Erro: " . $e->getMessage();
+    } catch (Exception $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        $_SESSION['flash_mensagem'] = ($e instanceof PDOException && $e->getCode() == 23000)
+            ? "Erro: A OP '{$op_sistema}' já existe."
+            : "Erro: " . $e->getMessage();
         $_SESSION['flash_tipo'] = 'erro';
     }
     header("Location: programacao_pcp.php");
@@ -189,64 +212,53 @@ try {
     $linhas_dropdown = $pdo->query("SELECT id, login, fabrica, capacidade_dia FROM linhas WHERE fabrica > 0 ORDER BY fabrica ASC, login ASC")->fetchAll(PDO::FETCH_ASSOC);
     $fabricas = array_unique(array_column($linhas_dropdown, 'fabrica'));
 
-    // Quanto já foi programado HOJE (data_planejada = hoje) por linha,
-    // pra comparar com a capacidade diária dela (ex: 10.000/20.000).
-    // Ignora OPs canceladas -- essas não vão consumir capacidade de verdade.
-    $programado_hoje_por_linha = array_column(
-        $pdo->query("
-            SELECT op.linha_id, SUM(op_p.quantidade_planejada) AS total
-            FROM ordens_producao op
-            JOIN op_produtos op_p ON op_p.op_id = op.id
-            WHERE op.data_planejada = CURDATE() AND op.status != 'CANCELADO' AND op.linha_id IS NOT NULL
-            GROUP BY op.linha_id
-        ")->fetchAll(PDO::FETCH_ASSOC),
-        'total', 'linha_id'
-    );
-
-    // Totais de Hoje / Atrasada / Futura -- global e por fábrica, pros
-    // 3 cards no topo da Visão Global e no topo de cada fábrica.
-    // "Atrasada" exclui o que já foi finalizado (não tem mais sentido
-    // chamar de atrasado algo que já foi produzido, mesmo que tarde).
-    $stmt_metricas = $pdo->query("
-        SELECT
-            l.fabrica,
-            SUM(CASE WHEN op.data_planejada = CURDATE() AND op.status != 'CANCELADO' THEN op_p.quantidade_planejada ELSE 0 END) AS hoje,
-            SUM(CASE WHEN op.data_planejada < CURDATE() AND op.status NOT IN ('PRODUCAO FINALIZADA', 'CANCELADO') THEN op_p.quantidade_planejada ELSE 0 END) AS atrasada,
-            SUM(CASE WHEN op.data_planejada > CURDATE() AND op.status != 'CANCELADO' THEN op_p.quantidade_planejada ELSE 0 END) AS futura
+    // "Dias de Produção Programados" -- substitui a antiga lógica de
+    // Hoje/Atrasada/Futura. O gerente apontou que não dá pra saber em
+    // que dia uma OP específica vai rodar (muito imprevisível), então
+    // marcar como "atrasada" com base em data_planejada não reflete a
+    // realidade -- e como TUDO acaba ficando "atrasado" nesse modelo,
+    // a classificação perde o sentido.
+    //
+    // A métrica nova é neutra em relação a datas: soma tudo que ainda
+    // está na fila (não finalizado, não cancelado) e divide pela
+    // capacidade diária -- dá uma ideia de "quantos dias de trabalho
+    // essa linha/fábrica/planta tem pela frente", sem prometer EM QUAL
+    // dia isso vai rodar.
+    $stmt_pendente_linha = $pdo->query("
+        SELECT op.linha_id, SUM(op_p.quantidade_planejada) AS total_pendente
         FROM ordens_producao op
         JOIN op_produtos op_p ON op_p.op_id = op.id
-        JOIN linhas l ON l.id = op.linha_id
-        GROUP BY l.fabrica
+        WHERE op.status NOT IN ('PRODUCAO FINALIZADA', 'CANCELADO') AND op.linha_id IS NOT NULL
+        GROUP BY op.linha_id
     ");
-    $metricas_por_fabrica = [];
-    $metricas_globais = ['hoje' => 0, 'atrasada' => 0, 'futura' => 0];
-    foreach ($stmt_metricas->fetchAll(PDO::FETCH_ASSOC) as $linha_metrica) {
-        $metricas_por_fabrica[$linha_metrica['fabrica']] = [
-            'hoje' => (int)$linha_metrica['hoje'],
-            'atrasada' => (int)$linha_metrica['atrasada'],
-            'futura' => (int)$linha_metrica['futura'],
-        ];
-        $metricas_globais['hoje'] += (int)$linha_metrica['hoje'];
-        $metricas_globais['atrasada'] += (int)$linha_metrica['atrasada'];
-        $metricas_globais['futura'] += (int)$linha_metrica['futura'];
+    $pendente_por_linha = array_column($stmt_pendente_linha->fetchAll(PDO::FETCH_ASSOC), 'total_pendente', 'linha_id');
+
+    $dias_por_linha = [];
+    $pendente_por_fabrica = [];
+    $capacidade_por_fabrica = [];
+    $pendente_global = 0;
+    $capacidade_global = 0;
+
+    foreach ($linhas_dropdown as $l) {
+        $pendente_l = (int)($pendente_por_linha[$l['id']] ?? 0);
+        $capacidade_l = (int)$l['capacidade_dia'];
+        $dias_por_linha[$l['id']] = $capacidade_l > 0 ? round($pendente_l / $capacidade_l, 1) : null;
+
+        $fab = $l['fabrica'];
+        $pendente_por_fabrica[$fab] = ($pendente_por_fabrica[$fab] ?? 0) + $pendente_l;
+        $capacidade_por_fabrica[$fab] = ($capacidade_por_fabrica[$fab] ?? 0) + $capacidade_l;
+
+        $pendente_global += $pendente_l;
+        $capacidade_global += $capacidade_l;
     }
 
-    // Mesmas 3 métricas, mas por LINHA individual (não só por fábrica) --
-    // versão mais discreta, mostrada quando uma linha específica é selecionada.
-    $metricas_por_linha = array_column(
-        $pdo->query("
-            SELECT
-                op.linha_id,
-                SUM(CASE WHEN op.data_planejada = CURDATE() AND op.status != 'CANCELADO' THEN op_p.quantidade_planejada ELSE 0 END) AS hoje,
-                SUM(CASE WHEN op.data_planejada < CURDATE() AND op.status NOT IN ('PRODUCAO FINALIZADA', 'CANCELADO') THEN op_p.quantidade_planejada ELSE 0 END) AS atrasada,
-                SUM(CASE WHEN op.data_planejada > CURDATE() AND op.status != 'CANCELADO' THEN op_p.quantidade_planejada ELSE 0 END) AS futura
-            FROM ordens_producao op
-            JOIN op_produtos op_p ON op_p.op_id = op.id
-            WHERE op.linha_id IS NOT NULL
-            GROUP BY op.linha_id
-        ")->fetchAll(PDO::FETCH_ASSOC),
-        null, 'linha_id'
-    );
+    $dias_por_fabrica = [];
+    foreach ($fabricas as $fab) {
+        $cap_fab = $capacidade_por_fabrica[$fab] ?? 0;
+        $dias_por_fabrica[$fab] = $cap_fab > 0 ? round(($pendente_por_fabrica[$fab] ?? 0) / $cap_fab, 1) : null;
+    }
+
+    $dias_global = $capacidade_global > 0 ? round($pendente_global / $capacidade_global, 1) : null;
 
     $status_meta = [
         'PROGRAMADO'              => ['label' => 'Programado',            'cor' => 'pink'],
@@ -266,13 +278,11 @@ try {
         'AGUARDANDO_LABORATORIO'     => 'Aguardando liberação do laboratório',
     ];
 
-    // Contadores
-    $count_status = array_fill_keys(array_keys($status_meta), 0);
-    $stmt_contagem = $pdo->query("SELECT status FROM ordens_producao");
-    foreach ($stmt_contagem->fetchAll(PDO::FETCH_COLUMN) as $st) {
-        $st_limpo = normalizaStatus($st);
-        if (isset($count_status[$st_limpo])) $count_status[$st_limpo]++;
-    }
+    // Contadores de status agora são calculados mais abaixo, a partir de
+    // $todas_ops (já carregado com linha_id/fabrica) -- assim dá pra
+    // quebrar por fábrica e por linha também, sem precisar de mais uma
+    // query. Ver bloco "CONTADORES DE STATUS" logo após o carregamento
+    // dos produtos de cada OP.
 
     // Busca TODAS as OPs de uma vez para permitir o SPA
     $stmt_fila = $pdo->query("
@@ -321,6 +331,48 @@ try {
         $op['produtos'] = $stmt_prods->fetchAll(PDO::FETCH_ASSOC);
     }
     unset($op);
+
+    // ========================================================================
+    // CONTADORES DE STATUS -- global, por fábrica e por linha, seguindo o
+    // mesmo padrão dos cards Hoje/Atrasada/Futura: tudo pré-calculado no
+    // PHP de uma vez, e o JS só troca qual bloco fica visível ao trocar de
+    // aba (sem reload, sem custo extra de servidor por clique).
+    // ========================================================================
+    $count_status = array_fill_keys(array_keys($status_meta), 0);
+    $count_status_por_fabrica = [];
+    $count_status_por_linha = [];
+    foreach ($todas_ops as $op_st) {
+        $st_norm = normalizaStatus($op_st['status']);
+        if (!isset($status_meta[$st_norm])) continue;
+
+        $count_status[$st_norm]++;
+
+        $fab_op = $op_st['fabrica'];
+        if ($fab_op) {
+            if (!isset($count_status_por_fabrica[$fab_op])) {
+                $count_status_por_fabrica[$fab_op] = array_fill_keys(array_keys($status_meta), 0);
+            }
+            $count_status_por_fabrica[$fab_op][$st_norm]++;
+        }
+
+        $lid_op = $op_st['linha_id'];
+        if ($lid_op) {
+            if (!isset($count_status_por_linha[$lid_op])) {
+                $count_status_por_linha[$lid_op] = array_fill_keys(array_keys($status_meta), 0);
+            }
+            $count_status_por_linha[$lid_op][$st_norm]++;
+        }
+    }
+
+    // Assinatura inicial pro polling de "há atualizações" -- se a
+    // migração da coluna atualizado_em ainda não rodou no banco, cai
+    // graciosamente pra null (o polling só não detecta nada até a
+    // migração ser aplicada, mas a página não quebra por causa disso).
+    try {
+        $assinatura_inicial = $pdo->query("SELECT MAX(atualizado_em) FROM ordens_producao")->fetchColumn();
+    } catch (PDOException $e) {
+        $assinatura_inicial = null;
+    }
 
     // Contadores pros botões de "Situação Especial" -- mesma regra
     // corrigida do card: só conta como "retomada" quem tem produção
@@ -402,14 +454,33 @@ try {
 
     <div class="max-w-7xl mx-auto px-4 space-y-8 mt-8">
 
+        <!-- FAIXA DE "HÁ ATUALIZAÇÕES" -- só aparece quando outro
+             usuário mexeu em alguma OP (Almoxarifado, Formulação,
+             operador de linha, ou outro PCP) e você estava ocupado
+             (modal aberta, arrastando a esteira, digitando em algum
+             filtro) no momento em que a mudança foi detectada. Se
+             você estiver ocioso, atualiza sozinho sem precisar disso. -->
+        <div id="faixa_atualizacoes" class="hidden bg-blue-600 text-white rounded-xl px-4 py-3 shadow-lg flex items-center justify-between gap-3">
+            <span class="text-sm font-bold flex items-center gap-2">
+                <svg class="w-4 h-4 animate-spin" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
+                Há atualizações mais recentes de outros usuários nessa tela.
+            </span>
+            <button type="button" onclick="window.location.reload()" class="bg-white text-blue-700 font-black text-xs px-3 py-1.5 rounded-lg hover:bg-blue-50 transition-colors shrink-0">Atualizar agora</button>
+        </div>
+
         <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
             <div>
                 <h2 class="text-2xl font-bold text-slate-800 tracking-tight">Programação de OPs</h2>
-                <p class="text-sm text-slate-500 font-medium">Controle de fila e ordens de produção para a fábrica.</p>
-            </div>
+                <p class="text-sm text-slate-500 font-medium flex items-center gap-2">
+    <span id="status_cards_escopo_texto">Controle de fila e ordens de produção -- Visão Global (todas as fábricas)</span>
+    <button type="button" id="btn_ver_geral_status" onclick="alternarEscopoStatusCards()" class="hidden text-[10px] font-black uppercase text-blue-600 hover:text-blue-800 border border-blue-200 hover:border-blue-400 rounded-full px-2.5 py-1 transition-colors shrink-0">Ver Geral</button>
+</p></div>
         </div>
 
-        <div class="flex flex-wrap gap-3">
+        <!-- CARDS DE STATUS: global (padrão) + por fábrica + por linha --
+             mesmo padrão dos cards Hoje/Atrasada/Futura: tudo pré-calculado,
+             o JS só troca qual bloco fica visível ao mudar de aba. -->
+        <div id="status_cards_globais" class="status-cards-escopo flex flex-wrap gap-3">
             <?php foreach ($status_meta as $nome => $meta): $cor = $meta['cor']; ?>
                 <div class="flex-1 min-w-[150px] bg-<?= $cor ?>-100 rounded-xl p-4 border border-<?= $cor ?>-200 shadow-sm flex flex-col justify-between">
                     <div class="flex items-start gap-2 mb-2">
@@ -421,11 +492,52 @@ try {
             <?php endforeach; ?>
         </div>
 
+        <?php foreach ($fabricas as $fab): ?>
+            <div id="status_cards_fabrica_<?= $fab ?>" class="status-cards-escopo status-cards-fabrica hidden flex flex-wrap gap-3">
+                <?php foreach ($status_meta as $nome => $meta): $cor = $meta['cor']; $qtd_f = $count_status_por_fabrica[$fab][$nome] ?? 0; ?>
+                    <div class="flex-1 min-w-[150px] bg-<?= $cor ?>-100 rounded-xl p-4 border border-<?= $cor ?>-200 shadow-sm flex flex-col justify-between">
+                        <div class="flex items-start gap-2 mb-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-<?= $cor ?>-500 shrink-0 mt-0.5"></span>
+                            <span class="text-[10px] font-bold uppercase tracking-wider text-<?= $cor ?>-800 leading-snug"><?= $meta['label'] ?></span>
+                        </div>
+                        <div class="font-mono text-3xl font-black text-<?= $cor ?>-900 tabular-nums leading-none"><?= str_pad($qtd_f, 2, '0', STR_PAD_LEFT) ?></div>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+        <?php endforeach; ?>
+
+        <?php foreach ($linhas_dropdown as $l): $lid = $l['id']; ?>
+            <div id="status_cards_linha_<?= $lid ?>" class="status-cards-escopo status-cards-linha hidden flex flex-wrap gap-3">
+                <?php foreach ($status_meta as $nome => $meta): $cor = $meta['cor']; $qtd_l = $count_status_por_linha[$lid][$nome] ?? 0; ?>
+                    <div class="flex-1 min-w-[150px] bg-<?= $cor ?>-100 rounded-xl p-4 border border-<?= $cor ?>-200 shadow-sm flex flex-col justify-between">
+                        <div class="flex items-start gap-2 mb-2">
+                            <span class="w-2.5 h-2.5 rounded-full bg-<?= $cor ?>-500 shrink-0 mt-0.5"></span>
+                            <span class="text-[10px] font-bold uppercase tracking-wider text-<?= $cor ?>-800 leading-snug"><?= $meta['label'] ?></span>
+                        </div>
+                        <div class="font-mono text-3xl font-black text-<?= $cor ?>-900 tabular-nums leading-none"><?= str_pad($qtd_l, 2, '0', STR_PAD_LEFT) ?></div>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+        <?php endforeach; ?>
+
         <?php if ($mensagem): ?>
             <div class="px-4 py-3 rounded-lg shadow-sm text-sm font-semibold flex items-center gap-2 border <?= $tipo_msg == 'sucesso' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200' ?>">
                 <?= $mensagem ?>
             </div>
         <?php endif; ?>
+
+        <!-- Barra de "há atualizações" -- escondida até o polling detectar
+             mudança. Nunca recarrega sozinha, só avisa (ver JS no fim da página). -->
+        <div id="barra_novidades" class="hidden px-4 py-3 rounded-lg shadow-sm text-sm font-bold flex items-center justify-between gap-3 border bg-blue-50 text-blue-800 border-blue-200">
+            <span class="flex items-center gap-2">
+                <span class="relative flex h-2.5 w-2.5">
+                    <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
+                    <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-blue-500"></span>
+                </span>
+                Há atualizações nas OPs (outra pessoa mudou algo desde que você abriu essa tela).
+            </span>
+            <button type="button" onclick="atualizarPagina()" class="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs px-4 py-2 rounded-lg shadow-sm transition-colors shrink-0">Atualizar Agora</button>
+        </div>
 
         <div class="bg-white rounded-xl shadow-sm border border-slate-200/60 overflow-hidden">
             <div class="p-4 bg-slate-50 border-b border-slate-100 flex gap-4">
@@ -510,59 +622,55 @@ try {
                 </button>
             </div>
 
-            <!-- MÉTRICAS GLOBAIS: total programado hoje / atrasado / futuro -->
-            <div id="metricas_globais" class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-6">
-                <div class="bg-blue-50 border border-blue-200 rounded-xl p-4">
-                    <span class="block text-[10px] font-bold uppercase tracking-widest text-blue-700 mb-1">Programado Hoje</span>
-                    <span class="block text-2xl font-black text-blue-900" id="metrica_global_hoje">0</span>
-                </div>
-                <div class="bg-rose-50 border border-rose-200 rounded-xl p-4">
-                    <span class="block text-[10px] font-bold uppercase tracking-widest text-rose-700 mb-1">Programação Atrasada</span>
-                    <span class="block text-2xl font-black text-rose-900" id="metrica_global_atrasada">0</span>
-                </div>
-                <div class="bg-slate-100 border border-slate-200 rounded-xl p-4">
-                    <span class="block text-[10px] font-bold uppercase tracking-widest text-slate-600 mb-1">Programação Futura</span>
-                    <span class="block text-2xl font-black text-slate-800" id="metrica_global_futura">0</span>
+            <!-- MÉTRICA GLOBAL: dias de produção programados -->
+            <div id="metricas_globais" class="grid grid-cols-1 gap-3 mb-6">
+                <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-4">
+                    <span class="block text-[10px] font-bold uppercase tracking-widest text-indigo-700 mb-1">Dias de Produção Programados</span>
+                    <span class="block text-2xl font-black text-indigo-900" id="metrica_global_dias"><?= $dias_global !== null ? number_format($dias_global, 1, ',', '.') . ' dias' : '—' ?></span>
                 </div>
             </div>
 
-            <!-- MÉTRICAS POR FÁBRICA: uma por fábrica, JS mostra só a da fábrica selecionada -->
+            <!-- MÉTRICA POR FÁBRICA: uma por fábrica, JS mostra só a da fábrica selecionada -->
             <?php foreach ($fabricas as $fab): ?>
-                <div id="metricas_fabrica_<?= $fab ?>" class="metricas-fabrica hidden grid grid-cols-1 sm:grid-cols-3 gap-3 mb-6">
-                    <div class="bg-blue-50 border border-blue-200 rounded-xl p-4">
-                        <span class="block text-[10px] font-bold uppercase tracking-widest text-blue-700 mb-1">Fábrica <?= $fab ?> · Programado Hoje</span>
-                        <span class="block text-2xl font-black text-blue-900"><?= number_format($metricas_por_fabrica[$fab]['hoje'] ?? 0, 0, ',', '.') ?></span>
+                <div id="metricas_fabrica_<?= $fab ?>" class="metricas-fabrica hidden grid grid-cols-1 gap-3 mb-6">
+                    <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-4">
+                        <span class="block text-[10px] font-bold uppercase tracking-widest text-indigo-700 mb-1">Fábrica <?= $fab ?> · Dias de Produção Programados</span>
+                        <span class="block text-2xl font-black text-indigo-900"><?= $dias_por_fabrica[$fab] !== null ? number_format($dias_por_fabrica[$fab], 1, ',', '.') . ' dias' : '—' ?></span>
                     </div>
-                    <div class="bg-rose-50 border border-rose-200 rounded-xl p-4">
-                        <span class="block text-[10px] font-bold uppercase tracking-widest text-rose-700 mb-1">Fábrica <?= $fab ?> · Atrasada</span>
-                        <span class="block text-2xl font-black text-rose-900"><?= number_format($metricas_por_fabrica[$fab]['atrasada'] ?? 0, 0, ',', '.') ?></span>
-                    </div>
-                    <div class="bg-slate-100 border border-slate-200 rounded-xl p-4">
-                        <span class="block text-[10px] font-bold uppercase tracking-widest text-slate-600 mb-1">Fábrica <?= $fab ?> · Futura</span>
-                        <span class="block text-2xl font-black text-slate-800"><?= number_format($metricas_por_fabrica[$fab]['futura'] ?? 0, 0, ',', '.') ?></span>
+                </div>
+            <?php endforeach; ?>
+
+            <!-- MÉTRICA POR LINHA: uma por linha, JS mostra só a da linha selecionada. -->
+            <?php foreach ($linhas_dropdown as $l): $lid = $l['id']; ?>
+                <div id="metricas_linha_<?= $lid ?>" class="metricas-linha hidden grid grid-cols-1 gap-3 mb-6">
+                    <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-4">
+                        <span class="block text-[10px] font-bold uppercase tracking-widest text-indigo-700 mb-1">Linha <?= htmlspecialchars(strtoupper($l['login'])) ?> · Dias de Produção Programados</span>
+                        <span class="block text-2xl font-black text-indigo-900"><?= $dias_por_linha[$lid] !== null ? number_format($dias_por_linha[$lid], 1, ',', '.') . ' dias' : '—' ?></span>
                     </div>
                 </div>
             <?php endforeach; ?>
 
             <div id="container_linhas" class="flex flex-wrap gap-2 mb-6 hidden">
                 <?php foreach ($linhas_dropdown as $l):
-                    $programado_linha = $programado_hoje_por_linha[$l['id']] ?? 0;
-                    $capacidade_linha = (int)$l['capacidade_dia'];
-                    $pct_capacidade = $capacidade_linha > 0 ? ($programado_linha / $capacidade_linha) * 100 : 0;
-                    // Verde/neutro até 85%, amarelo perto do limite, vermelho
-                    // passou da capacidade -- dá uma ideia rápida de "dá pra
-                    // encaixar mais OP nessa linha hoje ou já tá no talo".
-                    if ($pct_capacidade > 100) {
+                    $dias_linha_btn = $dias_por_linha[$l['id']] ?? null;
+                    // Verde/neutro com fila curta, amarelo com fila de alguns
+                    // dias, vermelho com fila longa -- dá uma ideia rápida de
+                    // quanto trabalho essa linha tem pela frente, sem prometer
+                    // EM QUAL dia (é só isso que mudou -- a cor ainda ajuda a
+                    // bater o olho e ver quem está mais sobrecarregada).
+                    if ($dias_linha_btn === null) {
+                        $cor_capacidade = 'text-slate-300';
+                    } elseif ($dias_linha_btn > 3) {
                         $cor_capacidade = 'text-rose-600';
-                    } elseif ($pct_capacidade >= 85) {
+                    } elseif ($dias_linha_btn >= 1) {
                         $cor_capacidade = 'text-amber-600';
                     } else {
                         $cor_capacidade = 'text-slate-400';
                     }
                 ?>
                     <button type="button" onclick="selecionarLinha(<?= $l['id'] ?>)" id="btn_linha_<?= $l['id'] ?>" data-fabrica="<?= $l['fabrica'] ?>" class="btn-linha relative px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all duration-200 border bg-white text-slate-500 border-slate-200 hover:bg-slate-100 hover:text-slate-800 hidden">    <span class="block"><?= htmlspecialchars($l['login']) ?></span>
-                        <?php if ($capacidade_linha > 0): ?>
-                            <span class="block text-[9px] font-black normal-case tracking-normal <?= $cor_capacidade ?>" title="Programado hoje / Capacidade diária"><?= number_format($programado_linha, 0, ',', '.') ?>/<?= number_format($capacidade_linha, 0, ',', '.') ?></span>
+                        <?php if ($dias_linha_btn !== null): ?>
+                            <span class="block text-[9px] font-black normal-case tracking-normal <?= $cor_capacidade ?>" title="Dias de produção programados pra essa linha"><?= number_format($dias_linha_btn, 1, ',', '.') ?> dias</span>
                         <?php endif; ?>
                         <?php if (!empty($ops_esteira[$l['id']])): ?>
                             <span class="absolute -top-1.5 -right-1.5 w-3 h-3 rounded-full bg-rose-500 border-2 border-white" title="<?= count($ops_esteira[$l['id']]) ?> OP(s) em aberto"></span>
@@ -586,13 +694,9 @@ try {
 
                 <?php foreach ($linhas_dropdown as $l): $lid = $l['id']; ?>
                     <div id="bloco_esteira_<?= $lid ?>" class="bloco-esteira hidden" data-linha-id="<?= $lid ?>">
-                        <?php $m_linha = $metricas_por_linha[$lid] ?? ['hoje' => 0, 'atrasada' => 0, 'futura' => 0]; ?>
+                        <?php $dias_linha_esteira = $dias_por_linha[$lid] ?? null; ?>
                         <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-semibold text-slate-500 mb-3 pb-3 border-b border-slate-100">
-                            <span>Hoje: <strong class="text-slate-700"><?= number_format((int)$m_linha['hoje'], 0, ',', '.') ?></strong></span>
-                            <span class="text-slate-300">·</span>
-                            <span>Atrasada: <strong class="<?= (int)$m_linha['atrasada'] > 0 ? 'text-rose-600' : 'text-slate-700' ?>"><?= number_format((int)$m_linha['atrasada'], 0, ',', '.') ?></strong></span>
-                            <span class="text-slate-300">·</span>
-                            <span>Futura: <strong class="text-slate-700"><?= number_format((int)$m_linha['futura'], 0, ',', '.') ?></strong></span>
+                            <span>Dias de produção programados: <strong class="text-indigo-700"><?= $dias_linha_esteira !== null ? number_format($dias_linha_esteira, 1, ',', '.') . ' dias' : '—' ?></strong></span>
                         </div>
                         <?php if (empty($ops_esteira[$lid])): ?>
                             <div class="text-center p-8 border-2 border-dashed border-slate-200 rounded-xl text-slate-400 font-semibold text-sm">Fila vazia para esta máquina.</div>
@@ -653,10 +757,10 @@ try {
                         <label class="block text-[10px] font-bold text-slate-500 uppercase tracking-wide mb-1.5">Situação Especial</label>
                         <div class="flex flex-wrap gap-2">
                             <button type="button" onclick="toggleSituacaoEspecial('retomada', this)" data-filtro="retomada" class="btn-situacao-especial px-3.5 py-2 rounded-lg text-xs font-bold uppercase tracking-wide border border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-500 hover:text-white transition-colors flex items-center gap-1.5">
-                                Retomadas (<?= $count_retomadas ?? 0 ?>)
+                                ↻ Retomadas (<?= $count_retomadas ?? 0 ?>)
                             </button>
                             <button type="button" onclick="toggleSituacaoEspecial('interrompida', this)" data-filtro="interrompida" class="btn-situacao-especial px-3.5 py-2 rounded-lg text-xs font-bold uppercase tracking-wide border border-orange-200 bg-orange-50 text-orange-700 hover:bg-orange-500 hover:text-white transition-colors flex items-center gap-1.5">
-                                Com Interrupção (<?= $count_interrompidas ?? 0 ?>)
+                                ⛔ Com Interrupção (<?= $count_interrompidas ?? 0 ?>)
                             </button>
                         </div>
                     </div>
@@ -785,6 +889,24 @@ try {
     </div>
 
     <script>
+        function alternarEscopoStatusCards() {
+    const btn = document.getElementById('btn_ver_geral_status');
+    const estaNoGeral = btn.textContent.trim() === 'Voltar ao Filtro';
+    document.querySelectorAll('.status-cards-escopo').forEach(el => el.classList.add('hidden'));
+
+    if (estaNoGeral) {
+        // Volta pro escopo que estava sendo navegado antes de clicar em "Ver Geral"
+        if (linhaAtualParaReload) {
+            document.getElementById('status_cards_linha_' + linhaAtualParaReload)?.classList.remove('hidden');
+        } else if (fabricaAtualParaReload) {
+            document.getElementById('status_cards_fabrica_' + fabricaAtualParaReload)?.classList.remove('hidden');
+        }
+        btn.textContent = 'Ver Geral';
+    } else {
+        document.getElementById('status_cards_globais').classList.remove('hidden');
+        btn.textContent = 'Voltar ao Filtro';
+    }
+}
         <?php render_op_card_scripts(); ?>
 
         function toggleBox(id) {
@@ -801,33 +923,102 @@ try {
         });
 
         // ----------------------------------------------------
+        // "HÁ ATUALIZAÇÕES" -- polling leve (só um timestamp, sem
+        // recarregar dados de verdade) pra saber se algo mudou desde
+        // que a página abriu. Se detectar mudança:
+        //   - usuário ocioso (sem modal aberta, sem arrastar a
+        //     esteira, sem estar digitando em algum campo) -> atualiza
+        //     sozinho, sem perguntar nada.
+        //   - usuário ocupado com alguma dessas coisas -> só mostra a
+        //     faixa avisando, e espera confirmação (clique) -- nunca
+        //     interrompe um arraste ou apaga o que a pessoa tava
+        //     digitando.
+        // ----------------------------------------------------
+        let assinaturaConhecida = <?= json_encode($assinatura_inicial) ?>;
+        const INTERVALO_POLLING_MS = 25000; // 25s -- suficiente pra sentir "ao vivo" sem pesar
+
+        function usuarioEstaOcupado() {
+            if (dragEl !== null) return true; // arrastando um card na esteira agora
+            if (document.querySelector('dialog[open]')) return true; // alguma modal aberta
+            const ae = document.activeElement;
+            if (ae && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName)) return true; // digitando/selecionando algo
+            return false;
+        }
+
+        async function verificarAtualizacoes() {
+            // Se a faixa já está visível, não adianta checar de novo --
+            // só espera o clique em "Atualizar agora".
+            if (!document.getElementById('faixa_atualizacoes').classList.contains('hidden')) return;
+
+            try {
+                const resp = await fetch('pcp_checar_atualizacoes.php');
+                const dados = await resp.json();
+                if (!dados.ok) return;
+
+                if (dados.assinatura && dados.assinatura !== assinaturaConhecida) {
+                    if (usuarioEstaOcupado()) {
+                        document.getElementById('faixa_atualizacoes').classList.remove('hidden');
+                    } else {
+                        window.location.reload();
+                    }
+                }
+            } catch (e) {
+                // Falha de rede no polling não é motivo pra incomodar
+                // ninguém -- só tenta de novo no próximo ciclo.
+            }
+        }
+
+        setInterval(verificarAtualizacoes, INTERVALO_POLLING_MS);
+
+        // ----------------------------------------------------
         // MÉTRICAS: total programado hoje / atrasado / futuro
         // (globais já calculadas no PHP; ao trocar de fábrica, só troca
-        // qual bloco fica visível -- todos vêm pré-renderizados)
+        // qual bloco fica visível -- todos vêm pré-renderizados, inclusive
+        // o texto de "dias de produção", sem precisar de injeção via JS)
         // ----------------------------------------------------
-        const metricasGlobais = <?= json_encode([
-            'hoje' => (int)($metricas_globais['hoje'] ?? 0),
-            'atrasada' => (int)($metricas_globais['atrasada'] ?? 0),
-            'futura' => (int)($metricas_globais['futura'] ?? 0),
-        ]) ?>;
-
         function formatarNumero(n) {
             return n.toLocaleString('pt-BR');
         }
 
         function mostrarMetricasGlobais() {
-            document.getElementById('metrica_global_hoje').textContent = formatarNumero(metricasGlobais.hoje);
-            document.getElementById('metrica_global_atrasada').textContent = formatarNumero(metricasGlobais.atrasada);
-            document.getElementById('metrica_global_futura').textContent = formatarNumero(metricasGlobais.futura);
             document.getElementById('metricas_globais').classList.remove('hidden');
             document.querySelectorAll('.metricas-fabrica').forEach(el => el.classList.add('hidden'));
+
+            document.querySelectorAll('.status-cards-escopo').forEach(el => el.classList.add('hidden'));
+            document.getElementById('status_cards_globais').classList.remove('hidden');
+            document.getElementById('status_cards_escopo_texto').textContent = 'Controle de fila e ordens de produção -- Visão Global (todas as fábricas)';
+            document.getElementById('btn_ver_geral_status').classList.add('hidden');
         }
 
         function mostrarMetricasFabrica(fabrica) {
             document.getElementById('metricas_globais').classList.add('hidden');
             document.querySelectorAll('.metricas-fabrica').forEach(el => el.classList.add('hidden'));
+            document.querySelectorAll('.metricas-linha').forEach(el => el.classList.add('hidden'));
             const bloco = document.getElementById('metricas_fabrica_' + fabrica);
             if (bloco) bloco.classList.remove('hidden');
+
+            document.querySelectorAll('.status-cards-escopo').forEach(el => el.classList.add('hidden'));
+            const blocoStatus = document.getElementById('status_cards_fabrica_' + fabrica);
+            if (blocoStatus) blocoStatus.classList.remove('hidden');
+            document.getElementById('status_cards_escopo_texto').textContent = 'Controle de fila e ordens de produção -- Fábrica ' + fabrica;
+        document.getElementById('btn_ver_geral_status').classList.remove('hidden');
+document.getElementById('btn_ver_geral_status').textContent = 'Ver Geral';
+        }
+
+        function mostrarMetricasLinha(id) {
+            document.getElementById('metricas_globais').classList.add('hidden');
+            document.querySelectorAll('.metricas-fabrica').forEach(el => el.classList.add('hidden'));
+            document.querySelectorAll('.metricas-linha').forEach(el => el.classList.add('hidden'));
+            const bloco = document.getElementById('metricas_linha_' + id);
+            if (bloco) bloco.classList.remove('hidden');
+
+            document.querySelectorAll('.status-cards-escopo').forEach(el => el.classList.add('hidden'));
+            const blocoStatus = document.getElementById('status_cards_linha_' + id);
+            if (blocoStatus) blocoStatus.classList.remove('hidden');
+            const nomeLinha = document.getElementById('btn_linha_' + id)?.querySelector('span')?.textContent?.trim() || ('Linha ' + id);
+            document.getElementById('status_cards_escopo_texto').textContent = 'Controle de fila e ordens de produção -- Linha ' + nomeLinha;
+       document.getElementById('btn_ver_geral_status').classList.remove('hidden');
+document.getElementById('btn_ver_geral_status').textContent = 'Ver Geral';
         }
 
         // ----------------------------------------------------
@@ -845,6 +1036,8 @@ try {
 
         function mudarAbaPrincipal(tipo, fabrica = null) {
             resetarAbas();
+            fabricaAtualParaReload = (tipo === 'fabrica') ? fabrica : null;
+            linhaAtualParaReload = null; // reseta -- selecionarLinha() preenche de novo se for o caso
             
             if (tipo === 'global') {
                 const tab = document.getElementById('tab_global');
@@ -875,6 +1068,9 @@ try {
         }
 
         function selecionarLinha(id) {
+            linhaAtualParaReload = id;
+            mostrarMetricasLinha(id);
+
             // Remove o estado "Ativo" (borda escura) de todos os botões e devolve o estado padrão
             document.querySelectorAll('.btn-linha').forEach(b => {
                 b.classList.remove('border-slate-800', 'text-slate-900', 'bg-slate-50', 'ring-1', 'ring-slate-800', 'shadow-sm');
@@ -916,9 +1112,59 @@ try {
                 return;
             }
 
+            // Restaura fábrica/linha de ?ver_fabrica=X&ver_linha=Y, se veio
+            // daí (ex: clicou em "Atualizar Agora" na barra de novidades) --
+            // sem isso, cada reload voltaria sempre pra primeira fábrica.
+            const fabricaSalva = params.get('ver_fabrica');
+            const linhaSalva = params.get('ver_linha');
+            if (fabricaSalva) {
+                mudarAbaPrincipal('fabrica', parseInt(fabricaSalva));
+                if (linhaSalva) selecionarLinha(parseInt(linhaSalva));
+                window.history.replaceState({}, '', window.location.pathname);
+                iniciarPollingNovidades();
+                return;
+            }
+
             const btnFabricas = document.querySelectorAll('.tab-principal');
             if (btnFabricas.length > 1) btnFabricas[0].click(); // Inicia na primeira fábrica
+            iniciarPollingNovidades();
         });
+
+        // ----------------------------------------------------
+        // POLLING LEVE DE NOVIDADES -- avisa sem recarregar sozinho
+        // ----------------------------------------------------
+        let ultimoIdConhecido = null;
+        let fabricaAtualParaReload = null;
+        let linhaAtualParaReload = null;
+
+        async function iniciarPollingNovidades() {
+            try {
+                const resp = await fetch('verificar_novidades.php');
+                const dados = await resp.json();
+                if (dados.ok) ultimoIdConhecido = dados.ultimo_id;
+            } catch (e) { /* silencioso -- não é crítico, só tenta de novo no próximo ciclo */ }
+
+            setInterval(checarNovidades, 25000); // a cada 25s, bem barato (1 query indexada)
+        }
+
+        async function checarNovidades() {
+            try {
+                const resp = await fetch('verificar_novidades.php');
+                const dados = await resp.json();
+                if (dados.ok && ultimoIdConhecido !== null && dados.ultimo_id > ultimoIdConhecido) {
+                    document.getElementById('barra_novidades').classList.remove('hidden');
+                }
+            } catch (e) { /* silencioso */ }
+        }
+
+        function atualizarPagina() {
+            // Preserva onde a pessoa estava (fábrica/linha) através da URL,
+            // pra não voltar pro início ao atualizar.
+            const params = new URLSearchParams();
+            if (fabricaAtualParaReload) params.set('ver_fabrica', fabricaAtualParaReload);
+            if (linhaAtualParaReload) params.set('ver_linha', linhaAtualParaReload);
+            window.location.href = window.location.pathname + (params.toString() ? '?' + params.toString() : '');
+        }
 
         // ----------------------------------------------------
         // FILTRO LOCAL DA ESTEIRA (por linha, não sai da tela)
