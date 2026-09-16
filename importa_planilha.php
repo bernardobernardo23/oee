@@ -1,6 +1,7 @@
 <?php
 session_start();
 require 'conexao.php';
+require_once 'card_op.php';
 
 // É OBRIGATÓRIO ter rodado "composer require phpoffice/phpspreadsheet" antes
 require 'vendor/autoload.php';
@@ -126,13 +127,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_excel'])) {
 
                 if (!isset($ops_criadas_no_lote[$op_sistema])) {
 
-                    $chk = $pdo->prepare("SELECT id FROM ordens_producao WHERE op_sistema = ?");
+                    $chk = $pdo->prepare("SELECT id, status FROM ordens_producao WHERE op_sistema = ?");
                     $chk->execute([$op_sistema]);
-                    $id_existente = $chk->fetchColumn();
+                    $existente = $chk->fetch(PDO::FETCH_ASSOC);
 
-                    if ($id_existente) {
+                    // Se a OP existente está CANCELADA, ela não deve travar o
+                    // reaproveitamento do número (mesma lógica de
+                    // programacao_pcp.php na criação manual) -- renomeia a
+                    // cancelada (mantém o histórico intacto) e importa a nova
+                    // normalmente, em vez de contar como duplicata ignorada.
+                    if ($existente && normalizaStatus($existente['status']) === 'CANCELADO') {
+                        $novo_nome_antiga = $op_sistema . '-CANC-' . $existente['id'];
+                        $pdo->prepare("UPDATE ordens_producao SET op_sistema = ? WHERE id = ?")->execute([$novo_nome_antiga, $existente['id']]);
+                        $existente = null;
+                    }
+
+                    if ($existente) {
                         // OP já existia no banco ANTES desta importação -> registra como duplicata
-                        $op_id = $id_existente;
+                        $op_id = $existente['id'];
                         $op_ja_existia = true;
 
                         if (!in_array($op_sistema, $ops_ja_existentes)) {
