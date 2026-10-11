@@ -1,6 +1,6 @@
 <?php
 session_start();
-require 'conexao.php';
+require __DIR__ . '/shared/conexao.php';
 
 // O redirect de erro (mais abaixo) manda "?erro=..." na URL, mas isso
 // nunca era lido de volta em $erro -- por isso o aviso nunca aparecia,
@@ -25,13 +25,13 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 
         // Redirecionamento Inteligente baseado no Setor
         if ($usuario['setor'] == 'PCP') {
-            header("Location: programacao_pcp.php");
+            header("Location: pcp/programacao_pcp.php");
         } elseif ($usuario['setor'] == 'ALMOXARIFADO') {
-            header("Location: separacao_almoxarifado.php");
+            header("Location: almoxarifado/separacao_almoxarifado.php");
         } elseif($usuario['setor'] == 'FORMULACAO'){
-            header("Location: formulacao.php");
+            header("Location: formulacao/formulacao.php");
         }else {
-            header("Location: dashboard_admin.php"); // Admin, Qualidade, Diretoria
+            header("Location: dashboard/dashboard_admin.php"); // Admin, Qualidade, Diretoria
         }
         exit;
     }
@@ -50,7 +50,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         $_SESSION['nome']        = $linha['login'];
         $_SESSION['fabrica']     = $linha['fabrica'];
 
-        header("Location: apontamento.php");
+        header("Location: apontamento/apontamento.php");
         exit;
     }
 

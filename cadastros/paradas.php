@@ -1,0 +1,333 @@
+<?php
+session_start();
+require __DIR__ . '/../shared/conexao.php';
+require_once __DIR__ . '/../shared/notificacoes.php';
+
+if (!isset($_SESSION['tipo_acesso']) || $_SESSION['tipo_acesso'] !== 'usuario' || !in_array($_SESSION['setor'], ['ADMIN', 'PCP'], true)) {
+    header("Location: ../index.php");
+    exit;
+}
+
+$mensagem = '';
+$tipo_msg = '';
+if (isset($_SESSION['flash_mensagem'])) {
+    $mensagem = $_SESSION['flash_mensagem'];
+    $tipo_msg = $_SESSION['flash_tipo'] ?? '';
+    unset($_SESSION['flash_mensagem'], $_SESSION['flash_tipo']);
+}
+
+// ========================================================================
+// MOTOR DE CRUD -- Motivos de Parada
+// ========================================================================
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['tipo_cadastro']) && $_POST['tipo_cadastro'] === 'parada') {
+    try {
+        $stmt = $pdo->prepare("INSERT INTO motivos_parada (codigo, descricao, tipo, responsabilidade) VALUES (?, ?, ?, ?)");
+        $stmt->execute([
+            trim($_POST['codigo']),
+            trim($_POST['descricao']),
+            $_POST['tipo_parada'],
+            trim($_POST['responsabilidade'])
+        ]);
+        $mensagem = "Novo motivo de parada cadastrado com sucesso!";
+        $tipo_msg = 'sucesso';
+    } catch (PDOException $e) {
+        $tipo_msg = 'erro';
+        $mensagem = $e->getCode() == 23000
+            ? "Erro: Já existe um registo com este código ou login no sistema."
+            : "Erro no servidor: " . $e->getMessage();
+    }
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['acao'])) {
+    $acao = $_POST['acao'];
+    $id = (int)($_POST['id'] ?? 0);
+
+    try {
+        if ($acao === 'editar_parada') {
+            $stmt = $pdo->prepare("UPDATE motivos_parada SET codigo = ?, descricao = ?, tipo = ?, responsabilidade = ? WHERE id = ?");
+            $stmt->execute([trim($_POST['codigo']), trim($_POST['descricao']), $_POST['tipo_parada'], trim($_POST['responsabilidade']), $id]);
+            $mensagem = "Motivo de parada atualizado com sucesso!";
+            $tipo_msg = 'sucesso';
+        } elseif ($acao === 'excluir_parada') {
+            $pdo->prepare("DELETE FROM motivos_parada WHERE id = ?")->execute([$id]);
+            $mensagem = "Motivo de parada excluído com sucesso!";
+            $tipo_msg = 'sucesso';
+        }
+    } catch (PDOException $e) {
+        $tipo_msg = 'erro';
+        $codigo_erro = $e->errorInfo[1] ?? null;
+        if ($codigo_erro == 1451) {
+            $mensagem = "Erro: este registro já está em uso em outra parte do sistema (OPs, apontamentos, etc.) e não pode ser excluído.";
+        } elseif ($codigo_erro == 1062 || $e->getCode() == 23000) {
+            $mensagem = "Erro: já existe um registro com este código ou login no sistema.";
+        } else {
+            $mensagem = "Erro no servidor: " . $e->getMessage();
+        }
+    }
+}
+
+try {
+    $paradas_lista = $pdo->query("SELECT id, codigo, descricao, tipo, responsabilidade FROM motivos_parada ORDER BY codigo ASC")->fetchAll(PDO::FETCH_ASSOC);
+} catch (PDOException $e) {
+    die("Erro ao carregar listagens: " . $e->getMessage());
+}
+?>
+<!DOCTYPE html>
+<html lang="pt-br">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Motivos de Parada - Master Data - MES/OEE</title>
+    <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;900&display=swap" rel="stylesheet">
+    <link rel="icon" type="image/png" href="../logo.png">
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Montserrat', 'sans-serif'],
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+
+<body class="bg-slate-50 min-h-screen font-sans pb-12 text-slate-800">
+
+    <?php include __DIR__ . '/../shared/header.php'; ?>
+
+    <div class="max-w-6xl mx-auto px-4 space-y-6 mt-8">
+
+        <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-4">
+            <div>
+                <h2 class="text-2xl font-bold text-slate-800 mt-2 tracking-tight">Master Data (Cadastros)</h2>
+                <p class="text-sm text-slate-500 font-medium">Faça a gestão dos catálogos de fábrica, produtos e paradas do sistema OEE.</p>
+            </div>
+            <a href="../dashboard/dashboard_admin.php" class="bg-slate-800 hover:bg-black text-white font-bold py-2.5 px-5 rounded-lg text-sm transition-all shadow-sm flex items-center gap-2">
+                <svg class="w-4 h-4 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M10 19l-7-7m0 0l7-7m-7 7h18"></path>
+                </svg>
+                Voltar ao Painel
+            </a>
+        </div>
+
+        <?php if ($mensagem): ?>
+            <div class="px-4 py-3 rounded-xl shadow-sm text-sm font-semibold flex items-center gap-2 border <?= $tipo_msg == 'sucesso' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200' ?>">
+                <?php if ($tipo_msg == 'sucesso'): ?>
+                    <svg class="w-5 h-5 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
+                    </svg>
+                <?php else: ?>
+                    <svg class="w-5 h-5 text-rose-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                    </svg>
+                <?php endif; ?>
+                <?= $mensagem ?>
+            </div>
+        <?php endif; ?>
+
+        <?php include __DIR__ . '/../shared/nav_cadastros.php'; ?>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <!-- FORMULÁRIO DE NOVO MOTIVO -->
+            <form method="POST" class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200/60 relative overflow-hidden lg:col-span-1">
+                <div class="absolute top-0 left-0 w-full h-1 bg-rose-500"></div>
+                <input type="hidden" name="tipo_cadastro" value="parada">
+
+                <div class="flex items-center gap-3 mb-6 border-b border-slate-100 pb-3">
+                    <div class="bg-rose-100 p-2 rounded-lg text-rose-600">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                        </svg>
+                    </div>
+                    <h2 class="text-lg font-black text-slate-800">Novo Motivo de Parada</h2>
+                </div>
+
+                <div class="space-y-4">
+                    <div class="grid grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-xs font-bold text-slate-600 mb-1.5 uppercase tracking-wide">Código Painel</label>
+                            <input type="text" name="codigo" required placeholder="Ex: P01" class="w-full px-4 py-2.5 border border-slate-300 rounded-xl text-sm font-semibold focus:ring-2 focus:ring-rose-100 focus:border-rose-400 bg-slate-50 focus:bg-white transition-colors">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold text-slate-600 mb-1.5 uppercase tracking-wide">Impacto </label>
+                            <div class="relative">
+                                <select name="tipo_parada" required class="w-full px-4 py-2.5 border border-slate-300 rounded-xl text-sm font-semibold focus:ring-2 focus:ring-rose-100 focus:border-rose-400 bg-slate-50 focus:bg-white transition-colors appearance-none">
+                                    <option value="Nao_Planejada">Não Planejada</option>
+                                    <option value="Planejada"> Planejada</option>
+                                </select>
+                                <svg class="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"></path>
+                                </svg>
+                            </div>
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-1.5 uppercase tracking-wide">Descrição do Motivo</label>
+                        <input type="text" name="descricao" required placeholder="Ex: FALHA NO ENVASE" class="w-full px-4 py-2.5 border border-slate-300 rounded-xl text-sm font-semibold focus:ring-2 focus:ring-rose-100 focus:border-rose-400 bg-slate-50 focus:bg-white transition-colors uppercase">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-1.5 uppercase tracking-wide">Responsabilidade / Setor</label>
+                        <input type="text" name="responsabilidade" required placeholder="Ex: MANUTENÇÃO, PRODUÇÃO, QUALIDADE..." list="lista_responsabilidades" class="w-full px-4 py-2.5 border border-slate-300 rounded-xl text-sm font-semibold focus:ring-2 focus:ring-rose-100 focus:border-rose-400 bg-slate-50 focus:bg-white transition-colors uppercase">
+                        <datalist id="lista_responsabilidades">
+                            <?php foreach (array_unique(array_column($paradas_lista, 'responsabilidade')) as $resp): ?>
+                                <option value="<?= htmlspecialchars($resp) ?>">
+                            <?php endforeach; ?>
+                        </datalist>
+                        <p class="text-[10px] text-slate-400 mt-1">Campo livre -- sugestões aparecem com base no que já existe.</p>
+                    </div>
+                    <button type="submit" class="w-full bg-rose-500 hover:bg-rose-600 text-white font-bold py-3 rounded-xl transition-all shadow-sm mt-2">Salvar Motivo</button>
+                </div>
+            </form>
+
+            <!-- TABELA DE MOTIVOS -->
+            <div class="bg-white rounded-2xl shadow-sm border border-slate-200/60 overflow-hidden lg:col-span-2">
+                <div class="p-5 border-b border-slate-100 bg-slate-50/50">
+                    <h3 class="text-sm font-bold text-slate-700">Motivos Cadastrados (<?= count($paradas_lista) ?>)</h3>
+                </div>
+                <div class="overflow-x-auto max-h-[420px] overflow-y-auto">
+                    <table class="w-full text-left text-sm">
+                        <thead class="bg-slate-50 border-b border-slate-200 text-slate-500 text-[10px] uppercase tracking-wider font-bold sticky top-0 z-10">
+                            <tr>
+                                <th class="p-3">Código</th>
+                                <th class="p-3">Descrição</th>
+                                <th class="p-3 text-center">Impacto</th>
+                                <th class="p-3">Responsabilidade</th>
+                                <th class="p-3 text-center">Ações</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100">
+                            <?php if (empty($paradas_lista)): ?>
+                                <tr>
+                                    <td colspan="5" class="p-6 text-center text-slate-400">Nenhum motivo cadastrado ainda.</td>
+                                </tr>
+                            <?php endif; ?>
+                            <?php foreach ($paradas_lista as $p): ?>
+                                <tr class="hover:bg-slate-50">
+                                    <td class="p-3 font-bold text-slate-800"><?= htmlspecialchars($p['codigo']) ?></td>
+                                    <td class="p-3 text-slate-600"><?= htmlspecialchars($p['descricao']) ?></td>
+                                    <td class="p-3 text-center">
+                                        <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase <?= $p['tipo'] === 'Planejada' ? 'bg-amber-100 text-amber-700' : 'bg-rose-100 text-rose-700' ?>"><?= $p['tipo'] === 'Planejada' ? 'Planejada' : 'Não Planej.' ?></span>
+                                    </td>
+                                    <td class="p-3 text-slate-500 text-xs uppercase"><?= htmlspecialchars($p['responsabilidade']) ?></td>
+                                    <td class="p-3">
+                                        <div class="flex items-center justify-center gap-1.5">
+                                            <button type="button" onclick="abrirEditarParada(<?= $p['id'] ?>, '<?= htmlspecialchars($p['codigo'], ENT_QUOTES) ?>', '<?= $p['tipo'] ?>', '<?= htmlspecialchars($p['descricao'], ENT_QUOTES) ?>', '<?= htmlspecialchars($p['responsabilidade'], ENT_QUOTES) ?>')" title="Editar" class="w-7 h-7 rounded-md border border-slate-200 text-slate-400 hover:text-blue-600 hover:border-blue-300 flex items-center justify-center">
+                                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path>
+                                                </svg>
+                                            </button>
+                                            <button type="button" onclick="document.getElementById('modal_ex_parada_<?= $p['id'] ?>').showModal()" title="Excluir" class="w-7 h-7 rounded-md border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-300 flex items-center justify-center"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+                                                </svg></button>
+                                        </div>
+                                    </td>
+                                </tr>
+
+                                <dialog id="modal_ex_parada_<?= $p['id'] ?>" class="p-0 rounded-2xl shadow-2xl border border-slate-200 w-[95%] max-w-sm bg-white backdrop:bg-slate-900/60 m-auto overflow-hidden">
+                                    <div class="p-6 text-center">
+                                        <h3 class="text-base font-bold text-slate-800 mb-1.5">Excluir este motivo?</h3>
+                                        <p class="text-xs font-medium text-slate-500 mb-6"><strong><?= htmlspecialchars($p['descricao']) ?></strong> será removido. Se ele já tiver sido usado em algum apontamento, a exclusão será bloqueada.</p>
+                                        <form method="POST" class="flex gap-3">
+                                            <input type="hidden" name="acao" value="excluir_parada">
+                                            <input type="hidden" name="id" value="<?= $p['id'] ?>">
+                                            <button type="button" onclick="this.closest('dialog').close()" class="flex-1 border border-slate-300 text-slate-600 font-bold py-2.5 rounded-lg text-sm">Voltar</button>
+                                            <button type="submit" class="flex-1 bg-rose-600 hover:bg-rose-700 text-white font-bold py-2.5 rounded-lg text-sm"> Excluir</button>
+                                        </form>
+                                    </div>
+                                </dialog>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <!-- MODAL ÚNICA DE EDIÇÃO -->
+        <dialog id="modal_editar_parada" class="p-0 rounded-2xl shadow-2xl border border-slate-200 w-[95%] max-w-lg bg-white backdrop:bg-slate-900/60 m-auto overflow-hidden">
+            <div class="bg-slate-50 border-b border-slate-200 p-6 flex justify-between items-center">
+                <div class="flex items-center gap-3">
+                    <div class="w-9 h-9 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path>
+                        </svg>
+                    </div>
+                    <div>
+                        <h3 class="text-sm font-bold text-slate-800 uppercase tracking-wide">Editar Motivo</h3>
+                        <p id="editar_parada_subtitulo" class="text-xs font-medium text-slate-500"></p>
+                    </div>
+                </div>
+                <button type="button" onclick="this.closest('dialog').close()" class="text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg p-1.5 transition-all">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+                    </svg>
+                </button>
+            </div>
+
+            <form method="POST" class="p-8 space-y-6">
+                <input type="hidden" name="acao" value="editar_parada">
+                <input type="hidden" name="id" id="editar_parada_id">
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-2 uppercase tracking-wide">Código</label>
+                        <input type="text" name="codigo" id="editar_parada_codigo" required class="w-full px-4 py-3 border border-slate-300 rounded-xl text-sm font-semibold bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-200 focus:border-slate-400 transition-all">
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-2 uppercase tracking-wide">Impacto</label>
+                        <div class="relative">
+                            <select name="tipo_parada" id="editar_parada_tipo" required class="w-full px-4 py-3 border border-slate-300 rounded-xl text-sm font-semibold bg-slate-50 focus:bg-white appearance-none focus:outline-none focus:ring-2 focus:ring-slate-200 focus:border-slate-400 transition-all">
+                                <option value="Nao_Planejada">Não Planejada</option>
+                                <option value="Planejada">Planejada</option>
+                            </select>
+                            <svg class="w-4 h-4 text-slate-400 absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"></path>
+                            </svg>
+                        </div>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-2 uppercase tracking-wide">Descrição</label>
+                    <input type="text" name="descricao" id="editar_parada_descricao" required class="w-full px-4 py-3 border border-slate-300 rounded-xl text-sm font-semibold bg-slate-50 uppercase focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-200 focus:border-slate-400 transition-all">
+                </div>
+
+                <!-- Responsabilidade -->
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-2 uppercase tracking-wide">Responsabilidade</label>
+                    <input type="text" name="responsabilidade" id="editar_parada_responsabilidade" required list="lista_responsabilidades_editar" class="w-full px-4 py-3 border border-slate-300 rounded-xl text-sm font-semibold bg-slate-50 uppercase focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-200 focus:border-slate-400 transition-all">
+                    <datalist id="lista_responsabilidades_editar">
+                        <?php foreach (array_unique(array_column($paradas_lista, 'responsabilidade')) as $resp): ?>
+                            <option value="<?= htmlspecialchars($resp) ?>">
+                        <?php endforeach; ?>
+                    </datalist>
+                </div>
+
+                <div class="flex gap-4 mt-8 pt-6 border-t border-slate-100">
+                    <button type="button" onclick="this.closest('dialog').close()" class="flex-1 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-bold py-3.5 rounded-xl text-sm transition-all focus:outline-none focus:ring-2 focus:ring-slate-200">Voltar</button>
+                    <button type="submit" class="flex-1 bg-slate-800 hover:bg-slate-900 text-white font-bold py-3.5 rounded-xl text-sm transition-all focus:outline-none focus:ring-2 focus:ring-slate-400 shadow-sm">Salvar</button>
+                </div>
+            </form>
+        </dialog>
+
+    </div>
+
+    <script>
+        function abrirEditarParada(id, codigo, tipo, descricao, responsabilidade) {
+            document.getElementById('editar_parada_id').value = id;
+            document.getElementById('editar_parada_codigo').value = codigo;
+            document.getElementById('editar_parada_descricao').value = descricao;
+            document.getElementById('editar_parada_subtitulo').textContent = codigo;
+            document.getElementById('editar_parada_tipo').value = tipo;
+            document.getElementById('editar_parada_responsabilidade').value = responsabilidade ? responsabilidade.toUpperCase() : '';
+            document.getElementById('modal_editar_parada').showModal();
+        }
+    </script>
+</body>
+
+</html>

@@ -3,7 +3,7 @@
 session_start();
 
 // Puxa o arquivo de conexão que criamos anteriormente
-require_once 'conexao.php';
+require_once __DIR__ . '/shared/conexao.php';
 
 // Verifica se os dados realmente vieram do formulário
 if (isset($_POST['login']) && isset($_POST['senha'])) {
@@ -32,11 +32,11 @@ if (isset($_POST['login']) && isset($_POST['senha'])) {
             // Validação de Role (Regra de Negócio)
             if ($linha['fabrica'] == 0) {
                 // É o Admin/Gestão
-                header("Location: dashboard_admin.php");
+                header("Location: dashboard/dashboard_admin.php");
                 exit;
             } else {
                 // É uma Linha de Produção (Fábricas 1, 2, 3 ou 4)
-                header("Location: apontamento.php");
+                header("Location: apontamento/apontamento.php");
                 exit;
             }
 
