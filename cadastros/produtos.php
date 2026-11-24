@@ -129,7 +129,7 @@ try {
                 <h2 class="text-2xl font-bold text-slate-800 mt-2 tracking-tight">Master Data (Cadastros)</h2>
                 <p class="text-sm text-slate-500 font-medium">Faça a gestão dos catálogos de fábrica, produtos e paradas do sistema OEE.</p>
             </div>
-            <a href="../dashboard/dashboard_admin.php" class="bg-slate-800 hover:bg-black text-white font-bold py-2.5 px-5 rounded-lg text-sm transition-all shadow-sm flex items-center gap-2">
+            <a href="<?= ($_SESSION['setor'] ?? '') === 'PCP' ? '../pcp/programacao_pcp.php' : '../dashboard/dashboard_admin.php' ?>" class="bg-slate-800 hover:bg-black text-white font-bold py-2.5 px-5 rounded-lg text-sm transition-all shadow-sm flex items-center gap-2">
                 <svg class="w-4 h-4 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M10 19l-7-7m0 0l7-7m-7 7h18"></path>
                 </svg>
@@ -148,7 +148,7 @@ try {
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
                     </svg>
                 <?php endif; ?>
-                <span class="flex-1"><?= $mensagem ?></span>
+                <span class="flex-1"><?= htmlspecialchars($mensagem) ?></span>
                 <?php if ($log_importacao_recente_id): ?>
                     <a href="baixar_log_importacao.php?id=<?= $log_importacao_recente_id ?>" class="shrink-0 underline font-bold whitespace-nowrap">Baixar log desta importação</a>
                 <?php endif; ?>
@@ -446,6 +446,15 @@ try {
         // ==========================================
         let timeoutBusca = null;
 
+        function escaparHtml(valor) {
+            return String(valor ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         function buscarCadastro(tipo) {
             clearTimeout(timeoutBusca);
             timeoutBusca = setTimeout(() => executarBuscaCadastro(tipo), 300); // debounce -- não dispara 1 fetch por tecla
@@ -474,30 +483,37 @@ try {
                 }
 
                 container.innerHTML = dados.itens.map(item => {
-                    const nomeEscapado = item.descricao.replace(/'/g, "\\'").replace(/"/g, '&quot;');
+                    // Código/descrição vêm do cadastro (inclusive de planilha
+                    // importada) -- sempre escapados antes de virar HTML. Nos
+                    // onclick vão como JSON escapado, que o navegador decodifica
+                    // de volta pro texto original (apóstrofo/aspas não quebram).
+                    const id = Number(item.id);
+                    const codigoJs = escaparHtml(JSON.stringify(String(item.codigo ?? '')));
+                    const nomeJs = escaparHtml(JSON.stringify(String(item.descricao ?? '')));
+                    const tipoJs = escaparHtml(JSON.stringify(String(item.tipo ?? '')));
                     if (tipo === 'produto') {
                         return `
                             <div class="p-3 flex items-center justify-between gap-3 hover:bg-slate-50">
                                 <div class="min-w-0">
-                                    <span class="text-xs font-black text-slate-500">[${item.codigo}]</span>
-                                    <span class="text-sm text-slate-700 font-semibold ml-1">${item.descricao}</span>
+                                    <span class="text-xs font-black text-slate-500">[${escaparHtml(item.codigo)}]</span>
+                                    <span class="text-sm text-slate-700 font-semibold ml-1">${escaparHtml(item.descricao)}</span>
                                 </div>
                                 <div class="flex items-center gap-1.5 shrink-0">
-                                    <button type="button" onclick="abrirEditarProduto(${item.id}, '${item.codigo}', '${nomeEscapado}')" title="Editar" class="w-7 h-7 rounded-md border border-slate-200 text-slate-400 hover:text-blue-600 hover:border-blue-300 flex items-center justify-center"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path></svg></button>
-                                    <button type="button" onclick="abrirExcluirProduto(${item.id}, '${nomeEscapado}')" title="Excluir" class="w-7 h-7 rounded-md border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-300 flex items-center justify-center"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg></button>
+                                    <button type="button" onclick="abrirEditarProduto(${id}, ${codigoJs}, ${nomeJs})" title="Editar" class="w-7 h-7 rounded-md border border-slate-200 text-slate-400 hover:text-blue-600 hover:border-blue-300 flex items-center justify-center"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path></svg></button>
+                                    <button type="button" onclick="abrirExcluirProduto(${id}, ${nomeJs})" title="Excluir" class="w-7 h-7 rounded-md border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-300 flex items-center justify-center"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg></button>
                                 </div>
                             </div>`;
                     } else {
                         return `
                             <div class="p-3 flex items-center justify-between gap-3 hover:bg-slate-50">
                                 <div class="min-w-0 flex items-center gap-2">
-                                    <span class="text-xs font-black text-slate-500">[${item.codigo}]</span>
-                                    <span class="text-sm text-slate-700 font-semibold">${item.descricao}</span>
-                                    <span class="px-2 py-0.5 rounded text-[9px] font-bold uppercase bg-orange-100 text-orange-700 shrink-0">${item.tipo}</span>
+                                    <span class="text-xs font-black text-slate-500">[${escaparHtml(item.codigo)}]</span>
+                                    <span class="text-sm text-slate-700 font-semibold">${escaparHtml(item.descricao)}</span>
+                                    <span class="px-2 py-0.5 rounded text-[9px] font-bold uppercase bg-orange-100 text-orange-700 shrink-0">${escaparHtml(item.tipo)}</span>
                                 </div>
                                 <div class="flex items-center gap-1.5 shrink-0">
-                                    <button type="button" onclick="abrirEditarComponente(${item.id}, '${item.codigo}', '${nomeEscapado}', '${item.tipo}')" title="Editar" class="w-7 h-7 rounded-md border border-slate-200 text-slate-400 hover:text-blue-600 hover:border-blue-300 flex items-center justify-center"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path></svg></button>
-                                    <button type="button" onclick="abrirExcluirComponente(${item.id}, '${nomeEscapado}')" title="Excluir" class="w-7 h-7 rounded-md border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-300 flex items-center justify-center"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg></button>
+                                    <button type="button" onclick="abrirEditarComponente(${id}, ${codigoJs}, ${nomeJs}, ${tipoJs})" title="Editar" class="w-7 h-7 rounded-md border border-slate-200 text-slate-400 hover:text-blue-600 hover:border-blue-300 flex items-center justify-center"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path></svg></button>
+                                    <button type="button" onclick="abrirExcluirComponente(${id}, ${nomeJs})" title="Excluir" class="w-7 h-7 rounded-md border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-300 flex items-center justify-center"><svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg></button>
                                 </div>
                             </div>`;
                     }

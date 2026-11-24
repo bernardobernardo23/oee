@@ -95,14 +95,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['op_sistema'])) {
         $stmt_op->execute([$op_sistema, $linha_id, $criador_id, $data_planejada, $observacao, $proxima_ordem]);
         $op_id = $pdo->lastInsertId();
 
+        $produtos_inseridos = 0;
         if (isset($_POST['pa_id']) && is_array($_POST['pa_id'])) {
             $stmt_pa = $pdo->prepare("INSERT INTO op_produtos (op_id, produto_id, quantidade_planejada) VALUES (?, ?, ?)");
             foreach ($_POST['pa_id'] as $indice => $produto_id) {
-                if (!empty($produto_id)) {
-                    $qtd_pa = (int)$_POST['pa_qtd'][$indice];
+                $qtd_pa = (int)($_POST['pa_qtd'][$indice] ?? 0);
+                if (!empty($produto_id) && $qtd_pa > 0) {
                     $stmt_pa->execute([$op_id, $produto_id, $qtd_pa]);
+                    $produtos_inseridos++;
                 }
             }
+        }
+        // Código de produto digitado mas não encontrado deixa o campo
+        // escondido vazio -- sem essa trava a OP era criada sem nenhum
+        // produto (não aparece quantidade em lugar nenhum e não dá pra
+        // apontar produção nela).
+        if ($produtos_inseridos === 0) {
+            throw new Exception("Informe pelo menos um produto válido (código encontrado e quantidade maior que zero).");
         }
         $pdo->commit();
 
@@ -137,15 +146,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['acao'])) {
         // Busca quem já mexeu nessa OP (se houver) ANTES de editar/cancelar,
         // pra poder notificá-los depois -- é exatamente "quem já mexeu",
         // não o setor inteiro.
-        $stmt_envolvidos = $pdo->prepare("SELECT op_sistema, separador_id, formulador_id FROM ordens_producao WHERE id = ?");
+        $stmt_envolvidos = $pdo->prepare("SELECT op_sistema, separador_id, formulador_id, status, linha_id FROM ordens_producao WHERE id = ?");
         $stmt_envolvidos->execute([$op_id]);
         $envolvidos = $stmt_envolvidos->fetch(PDO::FETCH_ASSOC);
+
+        // Regra: o PCP só edita/cancela OP que ainda não está rodando nem
+        // encerrada. Em produção/pausada a linha está com ela na máquina
+        // agora (mexer deixaria o apontamento aberto órfão), e
+        // finalizada/cancelada já é histórico. O card já esconde os
+        // botões nesses status -- isto garante a regra no servidor.
+        $status_editaveis = ['PROGRAMADO', 'AGUARDANDO FORMULACAO', 'AGUARDANDO ALMOXARIFADO', 'AGUARDANDO INICIO', 'PENDENCIA'];
+        if (!$envolvidos) {
+            throw new Exception("OP não encontrada.");
+        }
+        if (!in_array(normalizaStatus($envolvidos['status']), $status_editaveis, true)) {
+            throw new Exception("A OP {$envolvidos['op_sistema']} está com status \"{$envolvidos['status']}\" e não pode mais ser editada nem cancelada.");
+        }
 
         if ($_POST['acao'] === 'editar_op') {
             $pdo->beginTransaction();
             $linha_id       = !empty($_POST['linha_id']) ? (int)$_POST['linha_id'] : null;
             $data_planejada = $_POST['data_planejada'];
             $observacao     = trim($_POST['observacao'] ?? '');
+
+            // Confere o status de novo já com a OP travada (FOR UPDATE) --
+            // a linha pode ter iniciado a OP enquanto a modal estava aberta.
+            $stmt_trava = $pdo->prepare("SELECT status FROM ordens_producao WHERE id = ? FOR UPDATE");
+            $stmt_trava->execute([$op_id]);
+            if (!in_array(normalizaStatus((string)$stmt_trava->fetchColumn()), $status_editaveis, true)) {
+                throw new Exception("A OP {$envolvidos['op_sistema']} mudou de status (provavelmente iniciou produção) e não pode mais ser editada.");
+            }
+
+            // Mudou de linha: entra no FIM da fila da linha nova (mesma
+            // regra da criação). Mantendo o ordem_fila antigo, ela caía
+            // numa posição aleatória da fila da outra linha.
+            if ((int)$envolvidos['linha_id'] !== (int)$linha_id) {
+                $stmt_prox = $pdo->prepare("SELECT COALESCE(MAX(ordem_fila), 0) + 1 FROM ordens_producao WHERE linha_id = ?");
+                $stmt_prox->execute([$linha_id]);
+                $pdo->prepare("UPDATE ordens_producao SET ordem_fila = ? WHERE id = ?")->execute([$stmt_prox->fetchColumn(), $op_id]);
+            }
 
             $pdo->prepare("UPDATE ordens_producao SET linha_id = ?, data_planejada = ?, observacao_almoxarifado = ? WHERE id = ?")->execute([$linha_id, $data_planejada, $observacao, $op_id]);
 
@@ -158,7 +197,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['acao'])) {
                     if (empty($prod_id) || $qtd <= 0) continue;
 
                     if (!empty($op_prod_id)) {
-                        $pdo->prepare("UPDATE op_produtos SET produto_id = ?, quantidade_planejada = ? WHERE id = ?")->execute([$prod_id, $qtd, $op_prod_id]);
+                        // Não deixa a meta ficar abaixo do que já foi
+                        // produzido (o campo já tem esse "min" na tela).
+                        $stmt_apontado = $pdo->prepare("SELECT quantidade_apontada FROM op_produtos WHERE id = ? AND op_id = ?");
+                        $stmt_apontado->execute([$op_prod_id, $op_id]);
+                        $apontado_atual = $stmt_apontado->fetchColumn();
+                        if ($apontado_atual === false) continue; // item não é desta OP
+                        if ($qtd < (int)$apontado_atual) {
+                            throw new Exception("A quantidade de um produto não pode ficar abaixo do que já foi produzido ({$apontado_atual} un).");
+                        }
+                        // "AND op_id" garante que só mexe em item desta OP
+                        // (o id do item vem do formulário).
+                        $pdo->prepare("UPDATE op_produtos SET produto_id = ?, quantidade_planejada = ? WHERE id = ? AND op_id = ?")->execute([$prod_id, $qtd, $op_prod_id, $op_id]);
                         $ids_enviados[] = (int)$op_prod_id;
                     } else {
                         $pdo->prepare("INSERT INTO op_produtos (op_id, produto_id, quantidade_planejada) VALUES (?, ?, ?)")->execute([$op_id, $prod_id, $qtd]);
@@ -186,7 +236,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['acao'])) {
             $_SESSION['flash_mensagem'] = "Ordem de Produção atualizada!";
             $_SESSION['flash_tipo'] = 'sucesso';
         } elseif ($_POST['acao'] === 'cancelar_op') {
-            $pdo->prepare("UPDATE ordens_producao SET status = 'CANCELADO' WHERE id = ?")->execute([$op_id]);
+            // Condição de status repetida no próprio UPDATE: se a linha
+            // iniciou a OP entre o PCP abrir a modal e confirmar, não cancela.
+            $stmt_cancela = $pdo->prepare("UPDATE ordens_producao SET status = 'CANCELADO' WHERE id = ? AND status IN ('PROGRAMADO', 'AGUARDANDO FORMULACAO', 'AGUARDANDO ALMOXARIFADO', 'AGUARDANDO INICIO', 'PENDENCIA')");
+            $stmt_cancela->execute([$op_id]);
+            if ($stmt_cancela->rowCount() === 0) {
+                throw new Exception("A OP {$envolvidos['op_sistema']} mudou de status (provavelmente iniciou produção) e não pode mais ser cancelada.");
+            }
 
             if ($envolvidos) {
                 $msg = "A OP {$envolvidos['op_sistema']} foi cancelada pelo PCP.";
@@ -198,7 +254,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['acao'])) {
             $_SESSION['flash_mensagem'] = "OP Cancelada com sucesso!";
             $_SESSION['flash_tipo'] = 'sucesso';
         }
-    } catch (PDOException $e) {
+    } catch (Exception $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         $_SESSION['flash_mensagem'] = "Erro: " . $e->getMessage();
         $_SESSION['flash_tipo'] = 'erro';
@@ -284,7 +340,11 @@ try {
     // query. Ver bloco "CONTADORES DE STATUS" logo após o carregamento
     // dos produtos de cada OP.
 
-    // Busca TODAS as OPs de uma vez para permitir o SPA
+    // Busca de uma vez as OPs EM ABERTO (tudo menos finalizada/cancelada)
+    // para permitir o SPA. O histórico encerrado não é carregado na tela:
+    // ele só crescia e deixava a página cada vez mais lenta. Finalizadas e
+    // canceladas entram só na contagem (bloco logo abaixo) e continuam
+    // consultáveis pela exportação PDF/Planilha (exportar_pcp.php).
     $stmt_fila = $pdo->query("
         SELECT op.id, op.op_sistema, op.data_planejada, op.status, op.observacao_almoxarifado, op.ordem_fila,
                op.linha_id, l.login AS linha_nome, l.fabrica,
@@ -320,15 +380,27 @@ try {
                 GROUP BY ordem_producao
             ) latest_interr ON a1.id = latest_interr.max_id
         ) interr ON interr.ordem_producao = op.op_sistema
+        WHERE op.status NOT IN ('PRODUCAO FINALIZADA', 'CANCELADO')
         ORDER BY op.data_planejada DESC, op.id DESC
     ");
     $todas_ops = $stmt_fila->fetchAll(PDO::FETCH_ASSOC);
 
-    // Associa produtos a cada OP
+    // Associa produtos a cada OP -- uma query só pra todas (antes era uma
+    // por OP), agrupando no PHP.
+    $produtos_por_op = [];
+    if ($todas_ops) {
+        $ids_ops = array_column($todas_ops, 'id');
+        $placeholders_ops = implode(',', array_fill(0, count($ids_ops), '?'));
+        $stmt_prods = $pdo->prepare("SELECT op_p.op_id, op_p.id as op_produto_id, op_p.produto_id, p.codigo, p.descricao, op_p.quantidade_planejada, op_p.quantidade_apontada FROM op_produtos op_p JOIN produtos p ON op_p.produto_id = p.id WHERE op_p.op_id IN ($placeholders_ops) ORDER BY op_p.id");
+        $stmt_prods->execute($ids_ops);
+        foreach ($stmt_prods->fetchAll(PDO::FETCH_ASSOC) as $prod) {
+            $op_id_prod = $prod['op_id'];
+            unset($prod['op_id']);
+            $produtos_por_op[$op_id_prod][] = $prod;
+        }
+    }
     foreach ($todas_ops as &$op) {
-        $stmt_prods = $pdo->prepare("SELECT op_p.id as op_produto_id, op_p.produto_id, p.codigo, p.descricao, op_p.quantidade_planejada, op_p.quantidade_apontada FROM op_produtos op_p JOIN produtos p ON op_p.produto_id = p.id WHERE op_p.op_id = ?");
-        $stmt_prods->execute([$op['id']]);
-        $op['produtos'] = $stmt_prods->fetchAll(PDO::FETCH_ASSOC);
+        $op['produtos'] = $produtos_por_op[$op['id']] ?? [];
     }
     unset($op);
 
@@ -338,21 +410,36 @@ try {
     // PHP de uma vez, e o JS só troca qual bloco fica visível ao trocar de
     // aba (sem reload, sem custo extra de servidor por clique).
     // ========================================================================
+    // Finalizadas e canceladas não vêm em $todas_ops; entram aqui por uma
+    // contagem agrupada (uma linha por status+linha, não uma por OP).
+    $stmt_encerradas = $pdo->query("
+        SELECT op.status, op.linha_id, l.fabrica, COUNT(*) AS qtd
+        FROM ordens_producao op
+        LEFT JOIN linhas l ON op.linha_id = l.id
+        WHERE op.status IN ('PRODUCAO FINALIZADA', 'CANCELADO')
+        GROUP BY op.status, op.linha_id, l.fabrica
+    ");
+    $linhas_contagem = $stmt_encerradas->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($todas_ops as $op_st) {
+        $linhas_contagem[] = ['status' => $op_st['status'], 'linha_id' => $op_st['linha_id'], 'fabrica' => $op_st['fabrica'], 'qtd' => 1];
+    }
+
     $count_status = array_fill_keys(array_keys($status_meta), 0);
     $count_status_por_fabrica = [];
     $count_status_por_linha = [];
-    foreach ($todas_ops as $op_st) {
+    foreach ($linhas_contagem as $op_st) {
         $st_norm = normalizaStatus($op_st['status']);
         if (!isset($status_meta[$st_norm])) continue;
+        $qtd_st = (int)$op_st['qtd'];
 
-        $count_status[$st_norm]++;
+        $count_status[$st_norm] += $qtd_st;
 
         $fab_op = $op_st['fabrica'];
         if ($fab_op) {
             if (!isset($count_status_por_fabrica[$fab_op])) {
                 $count_status_por_fabrica[$fab_op] = array_fill_keys(array_keys($status_meta), 0);
             }
-            $count_status_por_fabrica[$fab_op][$st_norm]++;
+            $count_status_por_fabrica[$fab_op][$st_norm] += $qtd_st;
         }
 
         $lid_op = $op_st['linha_id'];
@@ -360,7 +447,7 @@ try {
             if (!isset($count_status_por_linha[$lid_op])) {
                 $count_status_por_linha[$lid_op] = array_fill_keys(array_keys($status_meta), 0);
             }
-            $count_status_por_linha[$lid_op][$st_norm]++;
+            $count_status_por_linha[$lid_op][$st_norm] += $qtd_st;
         }
     }
 
@@ -522,7 +609,7 @@ try {
 
         <?php if ($mensagem): ?>
             <div class="px-4 py-3 rounded-lg shadow-sm text-sm font-semibold flex items-center gap-2 border <?= $tipo_msg == 'sucesso' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200' ?>">
-                <?= $mensagem ?>
+                <?= htmlspecialchars($mensagem) ?>
             </div>
         <?php endif; ?>
 
@@ -846,7 +933,7 @@ try {
                         <?php render_op_card($op, $idx, $status_meta, $motivos_pendencia_labels, false, false, true); ?>
                     <?php endforeach; ?>
                 </div>
-                <div id="msg_vazio_global" class="hidden p-6 text-center text-sm text-slate-400 font-semibold border-2 border-dashed border-slate-200 rounded-xl">Nenhuma OP corresponde aos filtros de busca.</div>
+                <div id="msg_vazio_global" class="hidden p-6 text-center text-sm text-slate-400 font-semibold border-2 border-dashed border-slate-200 rounded-xl">Nenhuma OP em aberto corresponde aos filtros de busca.<br><span class="text-xs font-medium">OPs finalizadas e canceladas não aparecem nesta tela: use os botões PDF ou Planilha para consultá-las.</span></div>
             </div>
         </div>
 
@@ -1166,41 +1253,20 @@ document.getElementById('btn_ver_geral_status').textContent = 'Ver Geral';
                 mudarAbaPrincipal('fabrica', parseInt(fabricaSalva));
                 if (linhaSalva) selecionarLinha(parseInt(linhaSalva));
                 window.history.replaceState({}, '', window.location.pathname);
-                iniciarPollingNovidades();
                 return;
             }
 
             const btnFabricas = document.querySelectorAll('.tab-principal');
             if (btnFabricas.length > 1) btnFabricas[0].click(); // Inicia na primeira fábrica
-            iniciarPollingNovidades();
         });
 
-        // ----------------------------------------------------
-        // POLLING LEVE DE NOVIDADES -- avisa sem recarregar sozinho
-        // ----------------------------------------------------
-        let ultimoIdConhecido = null;
+        // Fábrica/linha abertas no momento -- usadas por atualizarPagina()
+        // pra recarregar sem voltar pro início. (O polling antigo que
+        // chamava verificar_novidades.php foi removido: esse arquivo nunca
+        // existiu e dava 404 a cada 25s. Quem detecta mudanças de outros
+        // usuários é verificarAtualizacoes() / pcp_checar_atualizacoes.php.)
         let fabricaAtualParaReload = null;
         let linhaAtualParaReload = null;
-
-        async function iniciarPollingNovidades() {
-            try {
-                const resp = await fetch('verificar_novidades.php');
-                const dados = await resp.json();
-                if (dados.ok) ultimoIdConhecido = dados.ultimo_id;
-            } catch (e) { /* silencioso -- não é crítico, só tenta de novo no próximo ciclo */ }
-
-            setInterval(checarNovidades, 25000); // a cada 25s, bem barato (1 query indexada)
-        }
-
-        async function checarNovidades() {
-            try {
-                const resp = await fetch('verificar_novidades.php');
-                const dados = await resp.json();
-                if (dados.ok && ultimoIdConhecido !== null && dados.ultimo_id > ultimoIdConhecido) {
-                    document.getElementById('barra_novidades').classList.remove('hidden');
-                }
-            } catch (e) { /* silencioso */ }
-        }
 
         function atualizarPagina() {
             // Preserva onde a pessoa estava (fábrica/linha) através da URL,
@@ -1297,15 +1363,24 @@ document.getElementById('btn_ver_geral_status').textContent = 'Ver Geral';
             const container = document.getElementById('lista_resultados_busca');
             if (termo.length < 2) return;
             try {
-                const resp = await fetch(`busca_consulta.php?termo=${termo}&tabela=produto`);
+                const resp = await fetch(`busca_consulta.php?termo=${encodeURIComponent(termo)}&tabela=produto`);
                 const dados = await resp.json();
                 if (dados.length === 0) {
                     container.innerHTML = '<div class="p-4 text-center text-xs text-rose-500">Nenhum registro.</div>';
                     return;
                 }
                 container.innerHTML = '';
+                // Monta via DOM (textContent) em vez de HTML colado: código e
+                // descrição vêm do cadastro/planilha e não podem virar HTML.
                 dados.forEach(item => {
-                    container.insertAdjacentHTML('beforeend', `<div onclick="selecionarItem('${item.codigo}')" class="p-3 hover:bg-blue-50 cursor-pointer text-sm"><strong>[${item.codigo}]</strong> ${item.descricao}</div>`);
+                    const div = document.createElement('div');
+                    div.className = 'p-3 hover:bg-blue-50 cursor-pointer text-sm';
+                    div.addEventListener('click', () => selecionarItem(item.codigo));
+                    const strong = document.createElement('strong');
+                    strong.textContent = `[${item.codigo}]`;
+                    div.appendChild(strong);
+                    div.appendChild(document.createTextNode(' ' + item.descricao));
+                    container.appendChild(div);
                 });
             } catch(e) {}
         }
@@ -1329,7 +1404,7 @@ document.getElementById('btn_ver_geral_status').textContent = 'Ver Geral';
             
             label.textContent = 'Buscando...';
             try {
-                const res = await fetch(`busca_produto.php?codigo=${codigo}`);
+                const res = await fetch(`busca_produto.php?codigo=${encodeURIComponent(codigo)}`);
                 const dados = await res.json();
                 if (dados.id) {
                     label.textContent = dados.descricao;

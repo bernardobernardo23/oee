@@ -132,7 +132,10 @@ try {
             }
         }
 
-        $total_span_min = ($start_time_dt->diff($end_time_dt)->h * 60) + $start_time_dt->diff($end_time_dt)->i;
+        // Mínimo de 1 minuto: se todos os turnos do dia couberem no mesmo
+        // minuto (ex: iniciou e trocou de OP em seguida), o span dava 0 e a
+        // barra da trilha dividia por zero (Fatal error na página inteira).
+        $total_span_min = max(1, ($start_time_dt->diff($end_time_dt)->h * 60) + $start_time_dt->diff($end_time_dt)->i);
         $current_time = clone $start_time_dt;
 
         foreach ($apontamentos_timeline as $apt) {

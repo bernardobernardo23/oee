@@ -1,5 +1,16 @@
 <?php
+session_start();
 require __DIR__ . '/../shared/conexao.php';
+
+header('Content-Type: application/json');
+
+// Só quem está logado (linha de produção ou usuário corporativo) --
+// antes qualquer um na rede conseguia ler os produtos de qualquer OP.
+if (!isset($_SESSION['tipo_acesso']) || !in_array($_SESSION['tipo_acesso'], ['linha', 'usuario'], true)) {
+    http_response_code(401);
+    echo json_encode(['produtos' => [], 'insumos' => []]);
+    exit;
+}
 
 $op_id = (int)($_GET['op_id'] ?? 0);
 

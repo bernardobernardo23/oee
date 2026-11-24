@@ -1,5 +1,15 @@
 <?php
+session_start();
 require __DIR__ . '/../shared/conexao.php';
+
+header('Content-Type: application/json');
+
+// Mesma trava da tela que chama este endpoint (programacao_pcp.php).
+if (!isset($_SESSION['tipo_acesso']) || $_SESSION['tipo_acesso'] !== 'usuario' || !in_array($_SESSION['setor'] ?? '', ['PCP', 'ADMIN'], true)) {
+    http_response_code(401);
+    echo json_encode([]);
+    exit;
+}
 
 $termo = isset($_GET['termo']) ? trim($_GET['termo']) : '';
 $tabela = $_GET['tabela'] ?? ''; // 'produto' ou 'insumo'

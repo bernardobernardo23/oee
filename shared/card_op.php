@@ -126,7 +126,13 @@ if (!function_exists('render_op_card')) {
         $tem_pend_almox = ($op['pendencia_almox_status'] ?? null) === 'ESTOQUE_INSUFICIENTE';
         $tem_pend_form  = ($op['pendencia_form_status'] ?? null) === 'PENDENCIA';
         $tem_pendencia  = $tem_pend_almox || $tem_pend_form;
-        $mostra_acoes = $contexto !== 'pcp' || !in_array($st_norm, ['PRODUCAO FINALIZADA', 'CANCELADO']);
+        // Editar/Cancelar (PCP) só aparece enquanto a OP não está rodando
+        // nem encerrada -- mesma regra que programacao_pcp.php aplica no
+        // servidor (em produção/pausada, finalizada ou cancelada, bloqueia).
+        $mostra_acoes = $contexto !== 'pcp' || !in_array($st_norm, ['PRODUCAO FINALIZADA', 'CANCELADO', 'PRODUCAO INICIADA', 'PAUSADO']);
+        // Observação que o Almoxarifado deixou ao confirmar a separação --
+        // vem do log (separacoes_almoxarifado), separada da nota do PCP.
+        $obs_separacao = ($op['pendencia_almox_status'] ?? null) === 'SEPARADO' ? trim((string)($op['pendencia_almox_obs'] ?? '')) : '';
 
         // Retomada = já tem alguma quantidade apontada de turno(s)
         // anterior(es), MAS AINDA FALTA produzir (0 < apontado <
@@ -213,6 +219,9 @@ if (!function_exists('render_op_card')) {
 
                 <?php if (!empty($op['observacao_almoxarifado'])): ?>
                     <p class="text-xs text-slate-500 mb-2"><span class="font-bold text-slate-600">Obs. PCP:</span> <?= htmlspecialchars($op['observacao_almoxarifado']) ?></p>
+                <?php endif; ?>
+                <?php if ($obs_separacao !== ''): ?>
+                    <p class="text-xs text-slate-500 mb-2"><span class="font-bold text-slate-600">Obs. Almoxarifado:</span> <?= htmlspecialchars($obs_separacao) ?></p>
                 <?php endif; ?>
 
                 <!-- produtos com quantidade em destaque -->

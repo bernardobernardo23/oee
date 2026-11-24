@@ -36,7 +36,14 @@ Dois tipos de login, nunca confundir:
 - **Linha de produção** (`linhas` table, chão de fábrica): `$_SESSION['tipo_acesso'] = 'linha'`,
   `$_SESSION['linha_id']`, `$_SESSION['nome']` (nome de exibição = `strtoupper(login)`,
   **não existe coluna de nome separada** — não peça "nome" em formulários de linha).
-  Senha em texto direto (decisão arquitetural antiga, não é bug).
+  Senha com `password_hash()`, igual aos usuários (`index.php` valida com
+  `password_verify`). Linhas antigas gravadas em texto puro são aceitas uma
+  vez no login e convertidas pra hash na hora.
+
+Permissões por setor (decisão do gerente): **PCP só gerencia Produtos &
+Insumos** (`produtos.php`, importação, logs de importação). Linhas,
+Usuários e Motivos de Parada são **exclusivos do ADMIN**. O menu do header
+e as abas de `nav_cadastros.php` só mostram ao PCP o que ele consegue abrir.
 
 Todo arquivo `.php` que serve uma tela ou endpoint começa com uma
 checagem de sessão no topo, no formato:
@@ -53,6 +60,29 @@ que essa tela chama por trás** (endpoints AJAX, processadores de form,
 downloads) — história real: liberar `cadastros.php` pro PCP sem liberar
 `importa_cadastros.php`, `busca_cadastro.php` e `baixar_log_importacao.php`
 juntos quebrou a importação por planilha silenciosamente.
+
+## Segurança (regras já aplicadas — manter em código novo)
+
+- **Config global**: `shared/config.php` (incluído no topo do `conexao.php`)
+  fixa o fuso em `America/Sao_Paulo` (o php.ini do XAMPP vem Europe/Berlin)
+  e carrega `shared/seguranca.php`. No servidor, o `conexao.php` tem
+  credenciais próprias — nunca sobrescrever o arquivo inteiro; só garantir
+  a linha `require_once __DIR__ . '/config.php';`.
+- **CSRF**: `shared/seguranca.php` bloqueia POST cujo `Origin`/`Referer`
+  seja de outro host. Todo endpoint novo que grava deve incluir
+  `conexao.php` (já é o padrão).
+- **XSS**: todo texto vindo do banco é escapado — `htmlspecialchars()` no
+  PHP e `escaparHtml()` no JS antes de `innerHTML`. Em `onclick` gerado
+  por JS, passar valores como `escaparHtml(JSON.stringify(valor))`.
+  Notificações carregam texto digitado por outros setores (motivo de
+  troca de OP, observação de pendência) — nunca renderizar cru.
+- Todo endpoint (inclusive AJAX de busca) checa sessão/setor no topo.
+- `acao_apontamento.php` nunca confia em `op_id`/`apontamento_id` do
+  formulário: valida que o turno é da linha logada e está aberto
+  (`FOR UPDATE`), o que também barra duplo envio de "Finalizar".
+- PCP só edita/cancela OP em status pré-produção (`PROGRAMADO`,
+  `AGUARDANDO *`, `PENDENCIA`). Em produção/pausada/finalizada/cancelada,
+  bloqueado no servidor e o card esconde os botões.
 
 ## Convenções de banco
 
@@ -95,6 +125,21 @@ Não confundir nem fundir essas duas — são conceitualmente diferentes:
 
 Ambas salvam produção/perdas e calculam OEE da mesma forma — só o
 status final e a mensagem de notificação divergem.
+
+## PENDENCIA é um status só, compartilhado por Almoxarifado e Formulação
+
+O enum tem um único `PENDENCIA`. Quem tem pendência em aberto é decidido
+pelo **último registro de cada setor** (`separacoes_almoxarifado.status =
+'ESTOQUE_INSUFICIENTE'` / `formulacoes.status = 'PENDENCIA'`). Regras:
+
+- As listas de cada setor filtram também pela própria data: Almox só vê
+  OP com `data_separacao IS NULL`, Formulação só com `data_formulacao IS NULL`
+  (senão uma pendência do outro setor fazia a OP voltar pra fila de quem já
+  concluiu, e a reconfirmação apagava a pendência alheia).
+- Ao confirmar, se o **outro** setor tem pendência aberta, a OP continua
+  `PENDENCIA`; só vira `AGUARDANDO INICIO` quando os dois concluíram.
+- A observação do Almox ao separar fica no log, não em
+  `observacao_almoxarifado` (que é a nota do PCP) — o card mostra as duas.
 
 ## Métrica do PCP: "Dias de Produção Programados" (não usar prazo/atraso)
 

@@ -23,9 +23,21 @@ $motivos_pendencia_labels = [
     'AGUARDANDO_LABORATORIO'     => 'Aguardando liberação do laboratório',
 ];
 
+// Mensagem que veio do redirect após um POST (padrão PRG -- ver fim do
+// bloco abaixo).
+if (isset($_SESSION['flash_form_mensagem'])) {
+    $mensagem = $_SESSION['flash_form_mensagem'];
+    $tipo_msg = $_SESSION['flash_form_tipo'] ?? '';
+    unset($_SESSION['flash_form_mensagem'], $_SESSION['flash_form_tipo']);
+}
+
 // ========================================================================
 // 1. MOTOR DE ATUALIZAÇÃO: CONFIRMAÇÃO DE FORMULAÇÃO / REGISTRO DE PENDÊNCIA
 // ========================================================================
+// Status em que a OP ainda está "na mão" da Formulação -- é o mesmo
+// filtro das listas desta tela. "data_formulacao IS NULL" é o que separa
+// uma PENDENCIA da própria Formulação (ainda não formulou) de uma
+// PENDENCIA que é só do Almoxarifado (Formulação já concluiu).
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['op_id']) && isset($_POST['acao'])) {
     try {
         $op_id      = (int)$_POST['op_id'];
@@ -39,60 +51,86 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['op_id']) && isset($_P
             // pendência é obrigatória pra registrar.
             $mensagem = "Descreva a pendência antes de salvar.";
             $tipo_msg = 'erro';
-        } else {
-            // Dados da OP pra decidir quem notificar -- buscados ANTES de
-            // mexer no status, pra saber se o Almoxarifado já tinha terminado.
-            $stmt_op = $pdo->prepare("SELECT op_sistema, linha_id, criador_id, data_separacao FROM ordens_producao WHERE id = ?");
+        } elseif (in_array($acao, ['confirmar_formulado', 'pendencia'], true)) {
+            $pdo->beginTransaction();
+
+            // Dados da OP travados (FOR UPDATE) até o commit -- se o PCP
+            // cancelar ou o Almoxarifado confirmar ao mesmo tempo, um
+            // espera o outro em vez de um sobrescrever o resultado do outro.
+            $stmt_op = $pdo->prepare("SELECT op_sistema, linha_id, criador_id, status, data_formulacao FROM ordens_producao WHERE id = ? FOR UPDATE");
             $stmt_op->execute([$op_id]);
             $dados_op = $stmt_op->fetch(PDO::FETCH_ASSOC);
 
-            $pdo->beginTransaction();
+            // Só age se a OP ainda está aguardando a Formulação. Antes, se
+            // ela tivesse sido cancelada (ou já formulada) no meio do
+            // caminho, o UPDATE não mudava nada, mas o log "FORMULADO" e
+            // as notificações saíam assim mesmo.
+            if (!$dados_op || !in_array($dados_op['status'], ['PROGRAMADO', 'AGUARDANDO FORMULACAO', 'PENDENCIA'], true) || !empty($dados_op['data_formulacao'])) {
+                $status_atual = $dados_op['status'] ?? 'inexistente';
+                throw new RuntimeException("A OP " . ($dados_op['op_sistema'] ?? '') . " não está mais aguardando formulação (status atual: {$status_atual}). A tela foi atualizada.");
+            }
 
             if ($acao === 'confirmar_formulado') {
-                // Atualização atômica: se o Almoxarifado JÁ tiver terminado
-                // (data_separacao preenchida), libera direto pra AGUARDANDO
-                // INICIO. Senão, fica só esperando o Almoxarifado.
+                // Status resultante:
+                //  - Almoxarifado com pendência em aberto (última tentativa
+                //    dele = ESTOQUE_INSUFICIENTE) -> continua PENDENCIA.
+                //    Antes, a confirmação da Formulação "apagava" a
+                //    pendência do Almox do filtro do PCP sem ela ter sido
+                //    resolvida.
+                //  - Almoxarifado já concluído -> libera (AGUARDANDO INICIO).
+                //  - Senão -> fica esperando o Almoxarifado.
                 $stmt_update = $pdo->prepare("
                     UPDATE ordens_producao
                     SET formulador_id = ?,
                         auxiliares_formulacao = ?,
                         observacao_formulacao = ?,
                         data_formulacao = NOW(),
-                        status = CASE WHEN data_separacao IS NOT NULL THEN 'AGUARDANDO INICIO' ELSE 'AGUARDANDO ALMOXARIFADO' END,
-                        status_anterior = NULL
-                    WHERE id = ? AND status IN ('PROGRAMADO', 'AGUARDANDO FORMULACAO', 'PENDENCIA')
+                        status = CASE
+                            WHEN (SELECT s.status FROM separacoes_almoxarifado s WHERE s.op_id = ordens_producao.id ORDER BY s.id DESC LIMIT 1) = 'ESTOQUE_INSUFICIENTE' THEN 'PENDENCIA'
+                            WHEN data_separacao IS NOT NULL THEN 'AGUARDANDO INICIO'
+                            ELSE 'AGUARDANDO ALMOXARIFADO'
+                        END,
+                        status_anterior = CASE
+                            WHEN (SELECT s.status FROM separacoes_almoxarifado s WHERE s.op_id = ordens_producao.id ORDER BY s.id DESC LIMIT 1) = 'ESTOQUE_INSUFICIENTE' THEN 'AGUARDANDO ALMOXARIFADO'
+                            ELSE NULL
+                        END
+                    WHERE id = ?
                 ");
                 $stmt_update->execute([$usuario_id, $auxiliares, $observacao, $op_id]);
 
                 $stmt_log = $pdo->prepare("INSERT INTO formulacoes (op_id, usuario_id, status, auxiliares_formulacao, observacao) VALUES (?, ?, 'FORMULADO', ?, ?)");
                 $stmt_log->execute([$op_id, $usuario_id, $auxiliares, $observacao]);
 
+                // Status real depois do UPDATE -- decide se a OP foi
+                // liberada pra linha (em vez de supor pelo que foi lido antes).
+                $stmt_novo = $pdo->prepare("SELECT status FROM ordens_producao WHERE id = ?");
+                $stmt_novo->execute([$op_id]);
+                $status_novo = $stmt_novo->fetchColumn();
+
                 // Avisa o Almoxarifado (setor inteiro), o PCP (só quem
                 // criou essa OP) e o Admin (tudo) que a formulação foi
                 // concluída -- independente de já liberar pra produção ou não.
-                if ($dados_op) {
-                    notificar_setor($pdo, 'ALMOXARIFADO', $op_id, 'OP_FORMULADA', "OP {$dados_op['op_sistema']} formulada.");
-                    notificar_setor($pdo, 'ADMIN', $op_id, 'OP_FORMULADA', "OP {$dados_op['op_sistema']} formulada.");
-                    if (!empty($dados_op['criador_id'])) {
-                        notificar_usuario($pdo, (int)$dados_op['criador_id'], $op_id, 'OP_FORMULADA', "OP {$dados_op['op_sistema']} formulada.");
-                    }
+                notificar_setor($pdo, 'ALMOXARIFADO', $op_id, 'OP_FORMULADA', "OP {$dados_op['op_sistema']} formulada.");
+                notificar_setor($pdo, 'ADMIN', $op_id, 'OP_FORMULADA', "OP {$dados_op['op_sistema']} formulada.");
+                if (!empty($dados_op['criador_id'])) {
+                    notificar_usuario($pdo, (int)$dados_op['criador_id'], $op_id, 'OP_FORMULADA', "OP {$dados_op['op_sistema']} formulada.");
                 }
 
-                // Se o Almoxarifado já tinha terminado, essa confirmação
-                // acabou de liberar a OP -- avisa a linha que já pode
-                // iniciar, e o Admin que está acompanhando tudo.
-                if ($dados_op && !empty($dados_op['data_separacao']) && !empty($dados_op['linha_id'])) {
+                // Se essa confirmação liberou a OP, avisa a linha que já
+                // pode iniciar, e o Admin que está acompanhando tudo.
+                if ($status_novo === 'AGUARDANDO INICIO' && !empty($dados_op['linha_id'])) {
                     notificar_linha($pdo, (int)$dados_op['linha_id'], $op_id, 'OP_LIBERADA', "A OP {$dados_op['op_sistema']} foi liberada e já pode ser iniciada.");
                     notificar_setor($pdo, 'ADMIN', $op_id, 'OP_LIBERADA', "OP {$dados_op['op_sistema']} liberada pra produção.");
                 }
 
-                $mensagem = "Formulação confirmada com sucesso!";
+                $mensagem = $status_novo === 'PENDENCIA'
+                    ? "Formulação confirmada! A OP continua em Pendência por causa do Almoxarifado."
+                    : "Formulação confirmada com sucesso!";
                 $tipo_msg = 'sucesso';
-            } elseif ($acao === 'pendencia') {
+            } else { // pendencia
                 // Salva o status atual em status_anterior ANTES de sobrescrever
-                // -- mesmo mecanismo do Almoxarifado: guarda de onde a OP
-                // veio, sem perder o valor original numa segunda pendência
-                // seguida (só copia se ainda não estava em PENDENCIA).
+                // (não sobrescreve se a OP já estava em PENDENCIA, senão
+                // perderíamos o valor original numa segunda tentativa seguida).
                 $pdo->prepare("
                     UPDATE ordens_producao
                     SET status_anterior = IF(status = 'PENDENCIA', status_anterior, status),
@@ -103,7 +141,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['op_id']) && isset($_P
                 $stmt_log = $pdo->prepare("INSERT INTO formulacoes (op_id, usuario_id, status, motivo_pendencia, auxiliares_formulacao, observacao) VALUES (?, ?, 'PENDENCIA', NULL, ?, ?)");
                 $stmt_log->execute([$op_id, $usuario_id, $auxiliares, $observacao]);
 
-                if ($dados_op && !empty($dados_op['criador_id'])) {
+                if (!empty($dados_op['criador_id'])) {
                     notificar_usuario($pdo, (int)$dados_op['criador_id'], $op_id, 'PENDENCIA_FORMULACAO', "Pendência ao formular a OP {$dados_op['op_sistema']}: {$observacao}");
                     notificar_setor($pdo, 'ADMIN', $op_id, 'PENDENCIA_FORMULACAO', "Pendência ao formular a OP {$dados_op['op_sistema']}: {$observacao}");
                 }
@@ -115,10 +153,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['op_id']) && isset($_P
             $pdo->commit();
         }
     } catch (PDOException $e) {
+        // PDOException antes: ela também é uma RuntimeException.
         if ($pdo->inTransaction()) $pdo->rollBack();
         $tipo_msg = 'erro';
         $mensagem = "Erro ao registrar a operação: " . $e->getMessage();
+    } catch (RuntimeException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        $tipo_msg = 'erro';
+        $mensagem = $e->getMessage();
     }
+
+    // PRG: redireciona depois do POST pra um F5 não reenviar a
+    // confirmação. A mensagem viaja na sessão e é exibida no GET.
+    $_SESSION['flash_form_mensagem'] = $mensagem;
+    $_SESSION['flash_form_tipo'] = $tipo_msg;
+    header("Location: " . $_SERVER['REQUEST_URI']);
+    exit;
 }
 
 // Renderiza o par de modais (Conferir Lote + Registrar Pendência) para uma OP.
@@ -182,7 +232,7 @@ function render_modais_op(array $op, string $prefix, string $nome_usuario_logado
                 <?php foreach ($op['produtos'] as $p): ?>
                     <div class="p-3.5 rounded-lg border border-slate-200 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2">
                         <div>
-                            <div class="text-[11px] text-slate-400">Cód. <?= $p['codigo'] ?></div>
+                            <div class="text-[11px] text-slate-400">Cód. <?= htmlspecialchars($p['codigo']) ?></div>
                             <div class="text-sm font-medium text-slate-800"><?= htmlspecialchars($p['descricao']) ?></div>
                         </div>
                         <div class="sm:text-right shrink-0">
@@ -284,7 +334,7 @@ try {
     // Bolinha vermelha: quantas OPs aguardam especificamente a Formulação
     // (PROGRAMADO ou AGUARDANDO FORMULACAO), por linha e por fábrica.
     $linhas_pendentes_form = array_column(
-        $pdo->query("SELECT linha_id, COUNT(*) as qtd FROM ordens_producao WHERE status IN ('PROGRAMADO', 'AGUARDANDO FORMULACAO', 'PENDENCIA') AND linha_id IS NOT NULL GROUP BY linha_id")->fetchAll(PDO::FETCH_ASSOC),
+        $pdo->query("SELECT linha_id, COUNT(*) as qtd FROM ordens_producao WHERE status IN ('PROGRAMADO', 'AGUARDANDO FORMULACAO', 'PENDENCIA') AND data_formulacao IS NULL AND linha_id IS NOT NULL GROUP BY linha_id")->fetchAll(PDO::FETCH_ASSOC),
         'qtd',
         'linha_id'
     );
@@ -293,7 +343,7 @@ try {
             SELECT l.fabrica, COUNT(op.id) as qtd
             FROM ordens_producao op
             JOIN linhas l ON op.linha_id = l.id
-            WHERE op.status IN ('PROGRAMADO', 'AGUARDANDO FORMULACAO', 'PENDENCIA')
+            WHERE op.status IN ('PROGRAMADO', 'AGUARDANDO FORMULACAO', 'PENDENCIA') AND op.data_formulacao IS NULL
             GROUP BY l.fabrica
         ")->fetchAll(PDO::FETCH_ASSOC),
         'qtd',
@@ -325,7 +375,7 @@ try {
         LEFT JOIN linhas l ON op.linha_id = l.id
         LEFT JOIN (" . sql_ultima_tentativa_almoxarifado() . ") sa ON sa.op_id = op.id
         LEFT JOIN (" . sql_ultima_tentativa_formulacao() . ") sf ON sf.op_id = op.id
-        WHERE op.status IN ('PROGRAMADO', 'AGUARDANDO FORMULACAO', 'PENDENCIA') AND op.linha_id = ?
+        WHERE op.status IN ('PROGRAMADO', 'AGUARDANDO FORMULACAO', 'PENDENCIA') AND op.data_formulacao IS NULL AND op.linha_id = ?
         ORDER BY op.ordem_fila ASC, op.id ASC
     ");
     $stmt_ops->execute([$linha_selecionada_id]);
@@ -333,7 +383,7 @@ try {
     foreach ($detalhes_ops as &$op) $op['produtos'] = buscar_produtos_op($pdo, $op['id']);
     unset($op);
 
-    $total_pendentes_geral = (int)$pdo->query("SELECT COUNT(*) FROM ordens_producao WHERE status IN ('PROGRAMADO', 'AGUARDANDO FORMULACAO', 'PENDENCIA')")->fetchColumn();
+    $total_pendentes_geral = (int)$pdo->query("SELECT COUNT(*) FROM ordens_producao WHERE status IN ('PROGRAMADO', 'AGUARDANDO FORMULACAO', 'PENDENCIA') AND data_formulacao IS NULL")->fetchColumn();
 
     // ========================================================================
     // 3. PENDÊNCIAS ABERTAS (global, qualquer linha)
@@ -350,7 +400,7 @@ try {
         LEFT JOIN (" . sql_ultima_tentativa_almoxarifado() . ") sa ON sa.op_id = op.id
         LEFT JOIN formulacoes sf_full ON sf_full.op_id = op.id AND sf_full.created_at = sf.created_at
         LEFT JOIN usuarios u ON sf_full.usuario_id = u.id
-        WHERE op.status IN ('PROGRAMADO', 'AGUARDANDO FORMULACAO', 'PENDENCIA')
+        WHERE op.status IN ('PROGRAMADO', 'AGUARDANDO FORMULACAO', 'PENDENCIA') AND op.data_formulacao IS NULL
         ORDER BY sf.created_at ASC
     ");
     $pendencias_abertas = $stmt_pend->fetchAll(PDO::FETCH_ASSOC);
@@ -380,7 +430,7 @@ try {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Formulação - Preparo de Matéria-Prima</title>
-    <link rel="icon" type="image/png" href="logo.png">
+    <link rel="icon" type="image/png" href="../logo.png">
 
     <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;900&display=swap" rel="stylesheet">
     <script src="https://cdn.tailwindcss.com"></script>
@@ -435,7 +485,7 @@ try {
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
                     </svg>
                 <?php endif; ?>
-                <?= $mensagem ?>
+                <?= htmlspecialchars($mensagem) ?>
             </div>
         <?php endif; ?>
 

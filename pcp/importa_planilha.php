@@ -2,6 +2,7 @@
 session_start();
 require __DIR__ . '/../shared/conexao.php';
 require_once __DIR__ . '/../shared/card_op.php';
+require_once __DIR__ . '/../shared/notificacoes.php';
 
 // É OBRIGATÓRIO ter rodado "composer require phpoffice/phpspreadsheet" antes
 require __DIR__ . '/../vendor/autoload.php';
@@ -40,6 +41,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_excel'])) {
         $ops_ja_existentes   = [];  // op_sistema que já existiam no banco ANTES desta importação (duplicatas)
         $criador_id = $_SESSION['usuario_id'];
         $ops_inseridas = 0;
+        $ops_novas_lista = [];     // números das OPs criadas, pra notificação-resumo no final
 
         // Preparação das Queries de inserção
         $stmt_busca_prod  = $pdo->prepare("SELECT id FROM produtos WHERE codigo = ? LIMIT 1");
@@ -154,6 +156,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_excel'])) {
                         $stmt_insere_op->execute([$op_sistema, $linha_id, $criador_id, $data_planejada, $observacao, $proxima_ordem_fila]);
                         $op_id = $pdo->lastInsertId();
                         $ops_inseridas++;
+                        $ops_novas_lista[] = $op_sistema;
                         $proxima_ordem_fila++;
                     }
 
@@ -174,6 +177,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_FILES['arquivo_excel'])) {
         }
 
         $pdo->commit();
+
+        // Mesmos setores avisados na criação manual de OP (programacao_pcp.php),
+        // mas numa notificação-resumo por setor -- uma por OP inundaria o sino
+        // numa importação grande. Fica fora da transação: se a notificação
+        // falhar, as OPs já importadas continuam valendo.
+        if (!empty($ops_novas_lista)) {
+            $qtd_novas = count($ops_novas_lista);
+            $lista_novas = implode(', ', array_slice($ops_novas_lista, 0, 15)) . ($qtd_novas > 15 ? ' e mais ' . ($qtd_novas - 15) : '');
+            try {
+                notificar_setor($pdo, 'ALMOXARIFADO', null, 'OP_NOVA', "{$qtd_novas} nova(s) OP(s) importada(s) por planilha, aguardando separação: {$lista_novas}.");
+                notificar_setor($pdo, 'FORMULACAO', null, 'OP_NOVA', "{$qtd_novas} nova(s) OP(s) importada(s) por planilha, aguardando formulação: {$lista_novas}.");
+                notificar_setor($pdo, 'ADMIN', null, 'OP_NOVA', "{$qtd_novas} nova(s) OP(s) importada(s) por planilha: {$lista_novas}.");
+            } catch (PDOException $e) {
+                error_log("Falha ao notificar importação de OPs: " . $e->getMessage());
+            }
+        }
 
         // Monta a mensagem final, avisando também sobre duplicatas ignoradas
         $mensagem = "Planilha de lote processada! {$ops_inseridas} nova(s) OP(s) distribuída(s) entre as linhas de produção.";

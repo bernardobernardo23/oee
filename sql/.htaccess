@@ -1,0 +1,2 @@
+# Pasta com dumps/migrações do banco -- nunca deve ser servida pela web.
+Require all denied

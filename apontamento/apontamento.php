@@ -749,8 +749,8 @@ try {
                                     <input type="hidden" name="produto_id[]" value="${p.produto_id}">
                                     <input type="hidden" class="meta-produto" value="${restante}">
                                     <div class="w-full md:flex-1">
-                                        <div class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">CÓD: ${p.codigo} ${infoMeta}</div>
-                                        <div class="text-sm font-bold text-slate-700">${p.descricao}</div>
+                                        <div class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">CÓD: ${escaparHtml(p.codigo)} ${infoMeta}</div>
+                                        <div class="text-sm font-bold text-slate-700">${escaparHtml(p.descricao)}</div>
                                     </div>
                                     <div class="w-full md:w-32">
                                         <label class="block text-[10px] font-bold text-emerald-600 uppercase mb-1">Aprovadas</label>
@@ -867,6 +867,15 @@ try {
                 // (debounce) e mostra os resultados num dropdown pra escolher.
                 let timeoutBuscaInsumo = null;
 
+                function escaparHtml(valor) {
+                    return String(valor ?? '')
+                        .replace(/&/g, '&amp;')
+                        .replace(/</g, '&lt;')
+                        .replace(/>/g, '&gt;')
+                        .replace(/"/g, '&quot;')
+                        .replace(/'/g, '&#39;');
+                }
+
                 function buscarInsumo(inputElement) {
                     clearTimeout(timeoutBuscaInsumo);
                     timeoutBuscaInsumo = setTimeout(() => executarBuscaInsumo(inputElement), 300);
@@ -901,10 +910,13 @@ try {
                             return;
                         }
 
+                        // Tudo que vem do cadastro passa por escaparHtml() --
+                        // inclusive os argumentos do onclick (um apóstrofo na
+                        // descrição, ex: "D'AGUA", quebrava o clique antes).
                         resultados.innerHTML = dados.itens.map(item => `
-                            <div onclick='selecionarInsumo(this, ${item.id}, ${JSON.stringify(item.codigo)}, ${JSON.stringify(item.descricao)}, ${JSON.stringify(item.tipo)})' class="p-2.5 hover:bg-rose-50 cursor-pointer text-xs border-b border-slate-100 last:border-0">
-                                <span class="font-black text-slate-500">[${item.codigo}]</span> <span class="font-semibold text-slate-700">${item.descricao}</span>
-                                <span class="ml-1 px-1.5 py-0.5 rounded bg-orange-100 text-orange-700 text-[9px] font-bold uppercase">${item.tipo}</span>
+                            <div onclick="selecionarInsumo(this, ${Number(item.id)}, ${escaparHtml(JSON.stringify(item.codigo))}, ${escaparHtml(JSON.stringify(item.descricao))}, ${escaparHtml(JSON.stringify(item.tipo))})" class="p-2.5 hover:bg-rose-50 cursor-pointer text-xs border-b border-slate-100 last:border-0">
+                                <span class="font-black text-slate-500">[${escaparHtml(item.codigo)}]</span> <span class="font-semibold text-slate-700">${escaparHtml(item.descricao)}</span>
+                                <span class="ml-1 px-1.5 py-0.5 rounded bg-orange-100 text-orange-700 text-[9px] font-bold uppercase">${escaparHtml(item.tipo)}</span>
                             </div>
                         `).join('');
                         resultados.classList.remove('hidden');
@@ -923,7 +935,7 @@ try {
 
                     inputBusca.value = `[${codigo}] ${descricao}`;
                     hiddenInput.value = id;
-                    descDiv.innerHTML = `<span class="text-emerald-700 font-black">[${tipo}]</span> <span class="text-slate-700 ml-1">${descricao} selecionado</span>`;
+                    descDiv.innerHTML = `<span class="text-emerald-700 font-black">[${escaparHtml(tipo)}]</span> <span class="text-slate-700 ml-1">${escaparHtml(descricao)} selecionado</span>`;
                     descDiv.className = 'display-desc-insumo text-xs font-bold px-1';
                     resultados.classList.add('hidden');
                     resultados.innerHTML = '';

@@ -3,7 +3,7 @@ session_start();
 require __DIR__ . '/../shared/conexao.php';
 require_once __DIR__ . '/../shared/notificacoes.php';
 
-if (!isset($_SESSION['tipo_acesso']) || $_SESSION['tipo_acesso'] !== 'usuario' || !in_array($_SESSION['setor'], ['ADMIN', 'PCP'], true)) {
+if (!isset($_SESSION['tipo_acesso']) || $_SESSION['tipo_acesso'] !== 'usuario' || ($_SESSION['setor'] ?? '') !== 'ADMIN') {
     header("Location: ../index.php");
     exit;
 }
@@ -19,10 +19,17 @@ if (isset($_SESSION['flash_mensagem'])) {
 // ========================================================================
 // MOTOR DE CRUD -- Usuários
 // ========================================================================
+// Valores aceitos -- iguais aos ENUMs da tabela. Valida no servidor pra
+// ninguém mandar um setor/status inventado via DevTools.
+$setores_validos = ['ADMIN', 'PCP', 'ALMOXARIFADO', 'FORMULACAO', 'QUALIDADE', 'DIRETORIA'];
+$status_validos = ['ATIVO', 'INATIVO'];
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['tipo_cadastro']) && $_POST['tipo_cadastro'] === 'usuario') {
     try {
-        // Usuários corporativos usam senha com hash (diferente das linhas,
-        // que usam login direto).
+        if (!in_array($_POST['setor'] ?? '', $setores_validos, true)) {
+            throw new InvalidArgumentException("Setor inválido.");
+        }
+        // Usuários corporativos usam senha com hash.
         $stmt = $pdo->prepare("INSERT INTO usuarios (nome_completo, login, senha, setor) VALUES (?, ?, ?, ?)");
         $stmt->execute([
             trim($_POST['nome_completo']),
@@ -32,6 +39,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['tipo_cadastro']) && $
         ]);
         $mensagem = "Novo usuário cadastrado com sucesso!";
         $tipo_msg = 'sucesso';
+    } catch (InvalidArgumentException $e) {
+        $tipo_msg = 'erro';
+        $mensagem = "Erro: " . $e->getMessage();
     } catch (PDOException $e) {
         $tipo_msg = 'erro';
         $mensagem = $e->getCode() == 23000
@@ -46,6 +56,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['acao'])) {
 
     try {
         if ($acao === 'editar_usuario') {
+            if (!in_array($_POST['setor'] ?? '', $setores_validos, true) || !in_array($_POST['status'] ?? '', $status_validos, true)) {
+                throw new InvalidArgumentException("Setor ou status inválido.");
+            }
+            // Trava anti-trancamento: o Admin logado não pode tirar o
+            // próprio acesso (mudar o próprio setor ou se inativar) --
+            // senão o sistema pode ficar sem nenhum Admin.
+            if ($id === (int)($_SESSION['usuario_id'] ?? 0) && ($_POST['setor'] !== 'ADMIN' || $_POST['status'] !== 'ATIVO')) {
+                throw new InvalidArgumentException("Você não pode alterar o próprio setor nem se inativar. Peça pra outro Admin fazer isso.");
+            }
             if (!empty($_POST['senha'])) {
                 $stmt = $pdo->prepare("UPDATE usuarios SET nome_completo = ?, login = ?, senha = ?, setor = ?, status = ? WHERE id = ?");
                 $stmt->execute([trim($_POST['nome_completo']), strtolower(trim($_POST['login'])), password_hash(trim($_POST['senha']), PASSWORD_DEFAULT), $_POST['setor'], $_POST['status'], $id]);
@@ -56,10 +75,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['acao'])) {
             $mensagem = "Usuário atualizado com sucesso!";
             $tipo_msg = 'sucesso';
         } elseif ($acao === 'excluir_usuario') {
+            if ($id === (int)($_SESSION['usuario_id'] ?? 0)) {
+                throw new InvalidArgumentException("Você não pode excluir o próprio usuário.");
+            }
             $pdo->prepare("DELETE FROM usuarios WHERE id = ?")->execute([$id]);
             $mensagem = "Usuário excluído com sucesso!";
             $tipo_msg = 'sucesso';
         }
+    } catch (InvalidArgumentException $e) {
+        $tipo_msg = 'erro';
+        $mensagem = "Erro: " . $e->getMessage();
     } catch (PDOException $e) {
         $tipo_msg = 'erro';
         $codigo_erro = $e->errorInfo[1] ?? null;
@@ -133,7 +158,7 @@ try {
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
                     </svg>
                 <?php endif; ?>
-                <?= $mensagem ?>
+                <?= htmlspecialchars($mensagem) ?>
             </div>
         <?php endif; ?>
 

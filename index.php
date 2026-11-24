@@ -1,6 +1,36 @@
 <?php
+// Cookie de sessão com HttpOnly (JS não lê o cookie) e SameSite=Lax
+// (navegador não manda o cookie em POST vindo de outro site). Precisa
+// vir ANTES do session_start(); o session_regenerate_id() no login
+// reenvia o cookie já com esses parâmetros.
+session_set_cookie_params(['httponly' => true, 'samesite' => 'Lax']);
 session_start();
 require __DIR__ . '/shared/conexao.php';
+
+// Quem já está logado e cai na tela de login (ex: foi barrado em
+// alguma tela) volta direto pro seu módulo em vez de ver o formulário.
+if ($_SERVER['REQUEST_METHOD'] !== 'POST' && isset($_SESSION['tipo_acesso'])) {
+    if ($_SESSION['tipo_acesso'] === 'linha') {
+        header("Location: apontamento/apontamento.php");
+        exit;
+    }
+    if ($_SESSION['tipo_acesso'] === 'usuario') {
+        // Só setores que têm uma tela própria -- QUALIDADE/DIRETORIA
+        // existem no enum mas nenhuma tela os aceita; redirecionar esses
+        // criaria um loop (tela barra -> index -> tela...). Eles seguem
+        // vendo o formulário, como antes.
+        $destinos = [
+            'PCP' => 'pcp/programacao_pcp.php',
+            'ALMOXARIFADO' => 'almoxarifado/separacao_almoxarifado.php',
+            'FORMULACAO' => 'formulacao/formulacao.php',
+            'ADMIN' => 'dashboard/dashboard_admin.php',
+        ];
+        if (isset($destinos[$_SESSION['setor'] ?? ''])) {
+            header("Location: " . $destinos[$_SESSION['setor']]);
+            exit;
+        }
+    }
+}
 
 // O redirect de erro (mais abaixo) manda "?erro=..." na URL, mas isso
 // nunca era lido de volta em $erro -- por isso o aviso nunca aparecia,
@@ -18,6 +48,10 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 
     if ($usuario && password_verify($senha_digitada, $usuario['senha'])) {
         // Usuário corporativo encontrado e senha correta!
+        // Novo ID de sessão a cada login -- evita fixação de sessão
+        // (alguém plantar um ID conhecido antes do login).
+        session_regenerate_id(true);
+        $_SESSION = [];
         $_SESSION['tipo_acesso'] = 'usuario';
         $_SESSION['usuario_id']  = $usuario['id'];
         $_SESSION['nome']        = $usuario['nome_completo'];
@@ -43,8 +77,24 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
     $stmt_linha->execute([$login_digitado]);
     $linha = $stmt_linha->fetch(PDO::FETCH_ASSOC);
 
-    if ($linha && password_verify($senha_digitada, $linha['senha'])) {
+    // Linhas cadastradas/editadas pela tela de Cadastros antes da correção
+    // de linhas.php ficaram com a senha em texto puro (password_verify
+    // sempre falhava pra elas). Aceita esse formato antigo UMA vez e já
+    // converte pra hash, pra essas linhas voltarem a logar sem recadastro.
+    $senha_ok = false;
+    if ($linha) {
+        if (password_get_info($linha['senha'])['algo'] !== null) {
+            $senha_ok = password_verify($senha_digitada, $linha['senha']);
+        } elseif (hash_equals((string)$linha['senha'], (string)$senha_digitada)) {
+            $senha_ok = true;
+            $pdo->prepare("UPDATE linhas SET senha = ? WHERE id = ?")->execute([password_hash($senha_digitada, PASSWORD_DEFAULT), $linha['id']]);
+        }
+    }
+
+    if ($senha_ok) {
         // Máquina do Chão de Fábrica logada com sucesso!
+        session_regenerate_id(true);
+        $_SESSION = [];
         $_SESSION['tipo_acesso'] = 'linha';
         $_SESSION['linha_id']    = $linha['id'];
         $_SESSION['nome']        = $linha['login'];

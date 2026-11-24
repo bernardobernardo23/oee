@@ -28,6 +28,11 @@ $meses_nomes = [
     '12' => 'Dezembro'
 ];
 
+// Mês/ano vindos da URL: valor inválido (ex: ?mes=13) gerava "índice
+// indefinido" no rótulo do período -- volta pro mês/ano atual.
+if (!isset($meses_nomes[$mes_filtro])) $mes_filtro = date('m');
+if (!ctype_digit((string)$ano_filtro)) $ano_filtro = date('Y');
+
 // 1. Busca todas as fábricas ativas no sistema para criar os botões dinamicamente
 $stmt_fabricas = $pdo->query("SELECT DISTINCT fabrica FROM linhas WHERE fabrica > 0 ORDER BY fabrica ASC");
 $lista_fabricas = $stmt_fabricas->fetchAll(PDO::FETCH_COLUMN);

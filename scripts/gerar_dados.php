@@ -1,4 +1,12 @@
 <?php
+// Script de simulação -- insere um mês inteiro de dados falsos. Só roda
+// pela linha de comando (php scripts/gerar_dados.php), nunca pelo
+// navegador, mesmo que o servidor ignore o .htaccess desta pasta.
+if (PHP_SAPI !== 'cli') {
+    http_response_code(403);
+    exit("Este script só pode ser executado pela linha de comando.");
+}
+
 // Configurações de conexão PDO
 $host = 'localhost';
 $dbname = 'oee'; // Confirme se o nome do seu banco é este mesmo

@@ -3,15 +3,44 @@ session_start();
 require __DIR__ . '/../shared/conexao.php';
 require __DIR__ . '/../shared/notificacoes.php';
 
-if (!isset($_SESSION['linha_id'])) {
+if (!isset($_SESSION['linha_id']) || ($_SESSION['tipo_acesso'] ?? null) !== 'linha') {
     die("Acesso negado.");
 }
 
-$acao = $_POST['acao'] ?? $_GET['acao'] ?? '';
-$linha_id = $_SESSION['linha_id'];
+// Só POST -- todas as ações gravam no banco (a tela sempre manda via
+// formulário POST; aceitar GET deixava um simples link disparar ação).
+$acao = $_SERVER['REQUEST_METHOD'] === 'POST' ? ($_POST['acao'] ?? '') : '';
+$linha_id = (int)$_SESSION['linha_id'];
 
 try {
     $pdo->beginTransaction();
+
+    // =======================================================
+    // TRAVA DE SEGURANÇA: ações sobre um turno já aberto
+    // =======================================================
+    // O apontamento_id e o op_id vêm do formulário -- nunca confiar
+    // neles direto. O turno tem que ser DESTA linha, estar aberto (sem
+    // hora_fim) e ser da OP informada. Isso também impede que um
+    // duplo clique em "Finalizar" lance a produção duas vezes: o
+    // segundo envio encontra o turno já fechado e para aqui.
+    // FOR UPDATE trava a linha até o commit, então dois envios
+    // simultâneos são processados um depois do outro.
+    $apont_valido = null;
+    if (in_array($acao, ['pausar', 'retomar', 'trocar_op', 'finalizar', 'encerrar_dia'], true)) {
+        $stmt_valida = $pdo->prepare("
+            SELECT a.id, a.parada_inicio, o.id AS op_id
+            FROM apontamentos a
+            JOIN ordens_producao o ON o.op_sistema = a.ordem_producao
+            WHERE a.id = ? AND a.linha_id = ? AND a.hora_fim IS NULL
+            FOR UPDATE
+        ");
+        $stmt_valida->execute([(int)($_POST['apontamento_id'] ?? 0), $linha_id]);
+        $apont_valido = $stmt_valida->fetch(PDO::FETCH_ASSOC);
+
+        if (!$apont_valido || (int)$apont_valido['op_id'] !== (int)($_POST['op_id'] ?? 0)) {
+            throw new Exception("Esse turno não está mais aberto nesta linha (já foi encerrado ou é de outra linha). Atualize a tela.");
+        }
+    }
 
     // =======================================================
     // AÇÃO 1: INICIAR PRODUÇÃO (PLAY)
@@ -24,10 +53,32 @@ try {
         $agora = date('Y-m-d H:i:s');
 
         // Busca nome da OP e quem programou (pra notificar o PCP)
-        $stmt_op = $pdo->prepare("SELECT op_sistema, criador_id FROM ordens_producao WHERE id = ?");
+        $stmt_op = $pdo->prepare("SELECT op_sistema, criador_id, linha_id, status FROM ordens_producao WHERE id = ? FOR UPDATE");
         $stmt_op->execute([$op_id]);
         $dados_op = $stmt_op->fetch(PDO::FETCH_ASSOC);
         $op_sistema = $dados_op['op_sistema'] ?? null;
+
+        // Mesmas regras que a tela já aplica (só OP liberada da própria
+        // linha pode ser escolhida), agora garantidas também no servidor.
+        if (!$dados_op || (int)$dados_op['linha_id'] !== $linha_id) {
+            throw new Exception("Essa OP não pertence a esta linha. Atualize a tela.");
+        }
+        if ($dados_op['status'] !== 'AGUARDANDO INICIO') {
+            throw new Exception("A OP {$op_sistema} não está liberada pra iniciar (status atual: {$dados_op['status']}). Atualize a tela.");
+        }
+
+        // Não deixa abrir um segundo turno com outro ainda aberto na
+        // linha (ex: duplo clique em "Iniciar" ou duas abas abertas).
+        // Mesmo critério da tela pra achar o "turno ativo" (JOIN com a OP).
+        $stmt_aberto = $pdo->prepare("
+            SELECT COUNT(*) FROM apontamentos a
+            JOIN ordens_producao o ON o.op_sistema = a.ordem_producao
+            WHERE a.linha_id = ? AND a.hora_fim IS NULL
+        ");
+        $stmt_aberto->execute([$linha_id]);
+        if ((int)$stmt_aberto->fetchColumn() > 0) {
+            throw new Exception("Já existe uma produção em andamento nesta linha. Atualize a tela.");
+        }
 
         // Insere Apontamento Aberto
         $stmt = $pdo->prepare("INSERT INTO apontamentos (linha_id, ordem_producao, nome_operador, equipe_auxiliares, data_registro, hora_inicio) VALUES (?, ?, ?, ?, ?, ?)");
@@ -55,6 +106,14 @@ try {
         $op_id = $_POST['op_id'];
         $motivo_id = $_POST['motivo_id'];
         $agora = date('Y-m-d H:i:s');
+
+        // Já pausada (ex: duplo clique em "Pausar") -- não reabre a parada
+        // nem sobrescreve o horário de início dela, só confirma.
+        if (!empty($apont_valido['parada_inicio'])) {
+            $pdo->commit();
+            header("Location: apontamento.php?sucesso=" . urlencode("Máquina já estava pausada."));
+            exit;
+        }
 
         // Registra o início da parada
         $pdo->prepare("UPDATE apontamentos SET parada_inicio = ?, motivo_parada_ativa_id = ? WHERE id = ?")
@@ -192,6 +251,13 @@ try {
         $agora_str = date('Y-m-d H:i:s');
         $agora_dt = new DateTime($agora_str);
 
+        // A tela já esconde "Finalizar"/"Encerrar o Dia" com a máquina
+        // pausada; garante isso no servidor também -- fechar o turno com
+        // uma parada aberta perderia esses minutos no OEE.
+        if (!empty($apont_valido['parada_inicio'])) {
+            throw new Exception("A máquina está pausada. Retome a produção antes de encerrar o turno.");
+        }
+
         // Busca nome da OP e quem programou (pra notificar o PCP no final)
         $stmt_op_final = $pdo->prepare("SELECT op_sistema, criador_id FROM ordens_producao WHERE id = ?");
         $stmt_op_final->execute([$op_id]);
@@ -205,8 +271,10 @@ try {
             $stmt_prod = $pdo->prepare("INSERT INTO apontamento_producao (apontamento_id, produto_id, producao_boas, producao_refugo) VALUES (?, ?, ?, ?)");
             $stmt_baixa_op = $pdo->prepare("UPDATE op_produtos SET quantidade_apontada = quantidade_apontada + ? WHERE op_id = ? AND produto_id = ?");
             foreach ($_POST['produto_id'] as $index => $prod_id) {
-                $boas = (int)($_POST['producao_boas'][$index] ?? 0);
-                $refugo = (int)($_POST['producao_refugo'][$index] ?? 0);
+                // Nunca negativo -- um valor negativo desconta do que já
+                // foi apontado na OP (quantidade_apontada).
+                $boas = max(0, (int)($_POST['producao_boas'][$index] ?? 0));
+                $refugo = max(0, (int)($_POST['producao_refugo'][$index] ?? 0));
                 if (!empty($prod_id)) {
                     $stmt_prod->execute([$apontamento_id, $prod_id, $boas, $refugo]);
                     $stmt_baixa_op->execute([$boas, $op_id, $prod_id]);

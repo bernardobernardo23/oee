@@ -35,9 +35,16 @@ $modulos_admin = [
     ['label' => 'Cadastros', 'href' => '../cadastros/linhas.php', 'icone' => 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2'],
 ];
 if ($setor_sessao === 'PCP') {
-    // PCP não vê o Dashboard Gerencial no menu -- fica só com os
-    // módulos operacionais + Cadastros.
-    $modulos_admin = array_values(array_filter($modulos_admin, fn($m) => $m['href'] !== '../dashboard/dashboard_admin.php'));
+    // PCP só vê no menu o que ele realmente consegue abrir: a própria
+    // Programação e o cadastro de Produtos & Insumos. Dashboard,
+    // Almoxarifado e Formulação barram o PCP (antes o link aparecia e
+    // jogava ele de volta pro login), e Linhas/Usuários/Paradas são
+    // exclusivos do Admin.
+    $modulos_admin = array_values(array_filter($modulos_admin, fn($m) => in_array($m['href'], ['../pcp/programacao_pcp.php', '../cadastros/linhas.php'], true)));
+    foreach ($modulos_admin as &$mod_pcp) {
+        if ($mod_pcp['href'] === '../cadastros/linhas.php') $mod_pcp['href'] = '../cadastros/produtos.php';
+    }
+    unset($mod_pcp);
 }
 $contadores_categoria_inicial = ['separadas' => 0, 'formuladas' => 0, 'produzidas' => 0, 'outras' => 0];
 if ($sino_com_abas) {
@@ -247,6 +254,15 @@ if ($sino_com_abas) {
         }
     });
 
+    function escaparHtmlNotif(valor) {
+        return String(valor ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
     function tempoRelativoNotificacao(dataStr) {
         const data = new Date(dataStr.replace(' ', 'T'));
         const diffMin = Math.floor((new Date() - data) / 60000);
@@ -294,15 +310,20 @@ if ($sino_com_abas) {
 
             lista.innerHTML = dados.itens.map(n => {
                 const podeAbrirOP = notifAbreNaOP && n.op_sistema;
-                const opEscapada = podeAbrirOP ? String(n.op_sistema).replace(/'/g, "\\'") : '';
+                // A mensagem pode conter texto digitado por outra pessoa
+                // (motivo de troca de OP, observação de pendência...) --
+                // sempre escapada antes de virar HTML, senão um "<script>"
+                // digitado ali rodaria no navegador de quem abre o sino.
+                // O número da OP vai num data-attribute (escapado) em vez
+                // de ser colado dentro do JS do onclick.
                 const onclickAttr = podeAbrirOP
-                    ? `abrirNotificacaoComOP(${n.id}, this, '${opEscapada}')`
-                    : `marcarNotificacaoLida(${n.id}, this)`;
+                    ? `abrirNotificacaoComOP(${Number(n.id)}, this, this.dataset.op)`
+                    : `marcarNotificacaoLida(${Number(n.id)}, this)`;
                 return `
-                <div onclick="${onclickAttr}" data-lida="${n.lida}" title="${podeAbrirOP ? 'Clique para ver a OP ' + n.op_sistema : ''}" class="px-4 py-3 flex gap-3 cursor-pointer hover:bg-gray-50 transition-colors ${n.lida == 0 ? 'bg-blue-50/50' : ''}">
+                <div onclick="${onclickAttr}" data-op="${podeAbrirOP ? escaparHtmlNotif(n.op_sistema) : ''}" data-lida="${Number(n.lida)}" title="${podeAbrirOP ? 'Clique para ver a OP ' + escaparHtmlNotif(n.op_sistema) : ''}" class="px-4 py-3 flex gap-3 cursor-pointer hover:bg-gray-50 transition-colors ${n.lida == 0 ? 'bg-blue-50/50' : ''}">
                     <span class="text-lg shrink-0">${iconesPorTipoNotificacao[n.tipo_evento] || '🔔'}</span>
                     <div class="flex-1 min-w-0">
-                        <p class="text-xs text-gray-700 leading-snug ${n.lida == 0 ? 'font-bold' : 'font-medium'}">${n.mensagem}</p>
+                        <p class="text-xs text-gray-700 leading-snug ${n.lida == 0 ? 'font-bold' : 'font-medium'}">${escaparHtmlNotif(n.mensagem)}</p>
                         <span class="text-[10px] text-gray-400 font-semibold">${tempoRelativoNotificacao(n.created_at)}</span>
                     </div>
                     ${n.lida == 0 ? '<span class="w-2 h-2 rounded-full bg-blue-500 shrink-0 mt-1"></span>' : ''}

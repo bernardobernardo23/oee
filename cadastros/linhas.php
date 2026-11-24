@@ -3,8 +3,8 @@ session_start();
 require __DIR__ . '/../shared/conexao.php';
 require_once __DIR__ . '/../shared/notificacoes.php';
 
-// Segurança: só ADMIN e PCP acessam o Master Data
-if (!isset($_SESSION['tipo_acesso']) || $_SESSION['tipo_acesso'] !== 'usuario' || !in_array($_SESSION['setor'], ['ADMIN', 'PCP'], true)) {
+// Segurança: só ADMIN gerencia Linhas (PCP fica só com Produtos)
+if (!isset($_SESSION['tipo_acesso']) || $_SESSION['tipo_acesso'] !== 'usuario' || ($_SESSION['setor'] ?? '') !== 'ADMIN') {
     header("Location: ../index.php");
     exit;
 }
@@ -22,14 +22,14 @@ if (isset($_SESSION['flash_mensagem'])) {
 // ========================================================================
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['tipo_cadastro']) && $_POST['tipo_cadastro'] === 'linha') {
     try {
-        // REGRA: Linhas de produção usam login direto (sem hash), conforme
-        // a arquitetura atual do login do chão de fábrica. A tabela
-        // `linhas` não tem coluna de nome de exibição -- o sistema inteiro
-        // já usa strtoupper(login) pra isso, então não pedimos "nome" aqui.
+        // Senha da linha com hash (index.php valida com password_verify,
+        // igual aos usuários -- gravar em texto puro deixava a linha nova
+        // sem conseguir logar). A tabela `linhas` não tem coluna de nome de
+        // exibição -- o sistema inteiro usa strtoupper(login) pra isso.
         $stmt = $pdo->prepare("INSERT INTO linhas (login, senha, fabrica, capacidade_dia) VALUES (?, ?, ?, ?)");
         $stmt->execute([
             strtolower(trim($_POST['login'])),
-            trim($_POST['senha']),
+            password_hash(trim($_POST['senha']), PASSWORD_DEFAULT),
             (int)$_POST['fabrica'],
             (int)$_POST['capacidade_dia']
         ]);
@@ -51,7 +51,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['acao'])) {
         if ($acao === 'editar_linha') {
             if (!empty($_POST['senha'])) {
                 $stmt = $pdo->prepare("UPDATE linhas SET login = ?, senha = ?, fabrica = ?, capacidade_dia = ? WHERE id = ?");
-                $stmt->execute([strtolower(trim($_POST['login'])), trim($_POST['senha']), (int)$_POST['fabrica'], (int)$_POST['capacidade_dia'], $id]);
+                $stmt->execute([strtolower(trim($_POST['login'])), password_hash(trim($_POST['senha']), PASSWORD_DEFAULT), (int)$_POST['fabrica'], (int)$_POST['capacidade_dia'], $id]);
             } else {
                 $stmt = $pdo->prepare("UPDATE linhas SET login = ?, fabrica = ?, capacidade_dia = ? WHERE id = ?");
                 $stmt->execute([strtolower(trim($_POST['login'])), (int)$_POST['fabrica'], (int)$_POST['capacidade_dia'], $id]);
@@ -137,7 +137,7 @@ try {
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
                     </svg>
                 <?php endif; ?>
-                <?= $mensagem ?>
+                <?= htmlspecialchars($mensagem) ?>
             </div>
         <?php endif; ?>
 

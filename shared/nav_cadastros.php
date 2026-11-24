@@ -13,6 +13,11 @@ $abas_cadastro = [
     'produtos.php' => 'Produtos & Insumos',
     'logs_importacao.php' => 'Logs de Importação',
 ];
+// PCP só gerencia Produtos & Insumos (e os logs das importações que
+// ele mesmo faz) -- Linhas, Usuários e Motivos de Parada são do Admin.
+if (($_SESSION['setor'] ?? '') !== 'ADMIN') {
+    $abas_cadastro = array_intersect_key($abas_cadastro, array_flip(['produtos.php', 'logs_importacao.php']));
+}
 $pagina_atual_cadastro = basename($_SERVER['SCRIPT_NAME']);
 ?>
 <div class="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
