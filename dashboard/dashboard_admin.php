@@ -200,7 +200,7 @@ try {
 
     // 4. Ranking de Produtos (Busca TODOS para a lista, corta 10 para o gráfico)
     $stmt_produtos = $pdo->prepare("
-        SELECT p.codigo, p.descricao, SUM(ap.producao_boas) as qtd_total 
+        SELECT p.id, p.codigo, p.descricao, SUM(ap.producao_boas) as qtd_total 
         FROM apontamento_producao ap 
         JOIN produtos p ON ap.produto_id = p.id 
         JOIN apontamentos a ON ap.apontamento_id = a.id
@@ -217,7 +217,9 @@ try {
 
     $labels_produtos = [];
     $data_produtos = [];
+    $ids_produtos = []; // id de cada fatia do gráfico -- clique abre o detalhe do produto
     foreach ($ranking_produtos as $prod) {
+        $ids_produtos[] = (int)$prod['id'];
         $labels_produtos[] = mb_strimwidth($prod['descricao'], 0, 35, '...');
         $data_produtos[] = (int)$prod['qtd_total'];
     }
@@ -687,7 +689,7 @@ try {
         <div class="bg-slate-50 border-b border-slate-100 p-5 flex justify-between items-center">
             <div>
                 <h3 class="text-base font-black text-slate-800 uppercase tracking-wide">Volume Total de Produção</h3>
-                <p class="text-xs font-bold text-slate-400 mt-0.5">Lista completa de produtos fabricados (<?= count($todos_produtos_ranking) ?> itens encontrados)</p>
+                <p class="text-xs font-bold text-slate-400 mt-0.5"><?= htmlspecialchars($label_escopo_geral) ?> · <?= count($todos_produtos_ranking) ?> produtos · clique em um produto para ver a produção dia a dia</p>
             </div>
             <button type="button" onclick="this.closest('dialog').close()" class="w-9 h-9 border-2 border-slate-800 rounded-[10px] flex items-center justify-center text-slate-700 hover:bg-slate-100 transition-colors shrink-0">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
@@ -696,6 +698,7 @@ try {
             </button>
         </div>
 
+        <div id="painel_lista_produtos">
         <div class="p-5 border-b border-slate-100 bg-white">
             <div class="relative">
                 <svg class="w-5 h-5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -722,7 +725,7 @@ try {
                     <?php endif; ?>
 
                     <?php foreach ($todos_produtos_ranking as $index => $prod): ?>
-                        <tr class="hover:bg-blue-50 transition-colors linha-modal-produto" data-busca="<?= strtolower(htmlspecialchars($prod['codigo'] . ' ' . $prod['descricao'])) ?>">
+                        <tr class="hover:bg-blue-50 transition-colors linha-modal-produto cursor-pointer" onclick="abrirDetalheProduto(<?= (int)$prod['id'] ?>)" data-busca="<?= strtolower(htmlspecialchars($prod['codigo'] . ' ' . $prod['descricao'])) ?>">
                             <td class="p-4 font-black text-slate-400">#<?= $index + 1 ?></td>
                             <td class="p-4">
                                 <span class="font-black text-slate-500 mr-1">[<?= htmlspecialchars($prod['codigo']) ?>]</span>
@@ -739,6 +742,19 @@ try {
             <div id="msg_vazio_produtos" class="hidden p-8 text-center text-rose-500 font-bold bg-rose-50 m-4 rounded-xl border border-rose-200">
                 Nenhum produto corresponde à sua pesquisa.
             </div>
+        </div>
+        </div>
+
+        <!-- Detalhe de um produto (preenchido via fetch em abrirDetalheProduto) -->
+        <div id="painel_detalhe_produto" class="hidden">
+            <div class="px-5 py-4 border-b border-slate-100 bg-white flex items-center gap-3">
+                <button type="button" onclick="voltarListaProdutos()" class="text-xs font-bold text-slate-600 border border-slate-300 rounded-lg px-3 py-1.5 hover:bg-slate-100 transition-colors shrink-0">&larr; Voltar</button>
+                <div class="min-w-0">
+                    <p id="detalhe_produto_codigo" class="text-[11px] font-black text-slate-400"></p>
+                    <p id="detalhe_produto_descricao" class="text-sm font-black text-slate-800 truncate"></p>
+                </div>
+            </div>
+            <div id="detalhe_produto_conteudo" class="overflow-y-auto max-h-[60vh] bg-white p-5"></div>
         </div>
     </dialog>
     <script>
@@ -786,6 +802,15 @@ try {
                     legend: {
                         position: 'right'
                     }
+                },
+                // Clique numa fatia abre o detalhe dia a dia daquele produto
+                onClick: (event, elements) => {
+                    if (elements.length > 0) {
+                        abrirDetalheProduto(idsProdutosTop10[elements[0].index]);
+                    }
+                },
+                onHover: (event, chartElement) => {
+                    event.native.target.style.cursor = chartElement[0] ? 'pointer' : 'default';
                 }
             }
         });
@@ -906,6 +931,98 @@ try {
                 }
             }
         });
+
+        const idsProdutosTop10 = <?= json_encode($ids_produtos) ?>;
+
+        function escaparHtml(valor) {
+            const div = document.createElement('div');
+            div.textContent = valor == null ? '' : String(valor);
+            return div.innerHTML;
+        }
+
+        function formatarNumero(n) {
+            return Number(n).toLocaleString('pt-BR');
+        }
+
+        function voltarListaProdutos() {
+            document.getElementById('painel_detalhe_produto').classList.add('hidden');
+            document.getElementById('painel_lista_produtos').classList.remove('hidden');
+        }
+
+        // Ao fechar o modal, a próxima abertura pelo "Ver Todos" volta pra lista
+        document.getElementById('modal_todos_produtos').addEventListener('close', voltarListaProdutos);
+
+        // Busca o detalhe do produto no MESMO período/fábrica/linha do
+        // Panorama (repassa os parâmetros da URL atual pro endpoint).
+        async function abrirDetalheProduto(produtoId) {
+            const modal = document.getElementById('modal_todos_produtos');
+            const conteudo = document.getElementById('detalhe_produto_conteudo');
+            document.getElementById('painel_lista_produtos').classList.add('hidden');
+            document.getElementById('painel_detalhe_produto').classList.remove('hidden');
+            document.getElementById('detalhe_produto_codigo').textContent = '';
+            document.getElementById('detalhe_produto_descricao').textContent = 'Carregando...';
+            conteudo.innerHTML = '';
+            if (!modal.open) modal.showModal();
+
+            const params = new URLSearchParams(window.location.search);
+            params.set('produto_id', produtoId);
+
+            let dados;
+            try {
+                const resp = await fetch('dashboard_produto_detalhe.php?' + params.toString());
+                dados = await resp.json();
+                if (!resp.ok) throw new Error(dados.erro || 'Erro ao carregar.');
+            } catch (e) {
+                document.getElementById('detalhe_produto_descricao').textContent = '';
+                conteudo.innerHTML = '<div class="p-6 text-center text-rose-500 font-bold bg-rose-50 rounded-xl border border-rose-200">' + escaparHtml(e.message) + '</div>';
+                return;
+            }
+
+            document.getElementById('detalhe_produto_codigo').textContent = '[' + dados.produto.codigo + ']';
+            document.getElementById('detalhe_produto_descricao').textContent = dados.produto.descricao;
+
+            if (dados.dias.length === 0) {
+                conteudo.innerHTML = '<div class="p-6 text-center text-slate-400 font-bold">Nenhuma produção deste produto no período selecionado.</div>';
+                return;
+            }
+
+            const maiorDia = Math.max(...dados.dias.map(d => d.boas), 1);
+            let html = `
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">
+                    <div class="border border-slate-200 rounded-xl p-3"><p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Produzido (boas)</p><p class="text-xl font-black text-emerald-600">${formatarNumero(dados.total_boas)} <span class="text-[10px] text-slate-400">un</span></p></div>
+                    <div class="border border-slate-200 rounded-xl p-3"><p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Refugo</p><p class="text-xl font-black text-rose-600">${formatarNumero(dados.total_refugo)} <span class="text-[10px] text-slate-400">un</span></p></div>
+                    <div class="border border-slate-200 rounded-xl p-3"><p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Dias com produção</p><p class="text-xl font-black text-slate-800">${dados.qtd_dias}</p></div>
+                    <div class="border border-slate-200 rounded-xl p-3"><p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">OPs</p><p class="text-xl font-black text-slate-800">${dados.qtd_ops}</p></div>
+                </div>
+                <table class="w-full text-left text-sm border-collapse">
+                    <thead class="text-slate-500 text-[10px] uppercase tracking-wider font-bold border-b border-slate-200">
+                        <tr><th class="py-2 pr-3">Dia</th><th class="py-2 pr-3">Linha / OP</th><th class="py-2 pr-3 text-right">Boas</th><th class="py-2 text-right">Refugo</th></tr>
+                    </thead>
+                    <tbody>`;
+
+            dados.dias.forEach(dia => {
+                const largura = Math.round((dia.boas / maiorDia) * 100);
+                html += `
+                    <tr class="border-t border-slate-200 bg-slate-50">
+                        <td class="py-2 pr-3 font-black text-slate-800 whitespace-nowrap">${escaparHtml(dia.data)}</td>
+                        <td class="py-2 pr-3"><div class="h-1.5 bg-slate-200 rounded-full"><div class="h-1.5 bg-emerald-500 rounded-full" style="width:${largura}%"></div></div></td>
+                        <td class="py-2 pr-3 text-right font-black text-emerald-600 whitespace-nowrap">${formatarNumero(dia.boas)}</td>
+                        <td class="py-2 text-right font-bold text-rose-500 whitespace-nowrap">${formatarNumero(dia.refugo)}</td>
+                    </tr>`;
+                dia.lancamentos.forEach(l => {
+                    html += `
+                    <tr class="text-xs text-slate-500">
+                        <td></td>
+                        <td class="py-1.5 pr-3"><span class="font-bold text-slate-700">${escaparHtml(l.linha)}</span> · OP ${escaparHtml(l.op)}</td>
+                        <td class="py-1.5 pr-3 text-right font-bold">${formatarNumero(l.boas)}</td>
+                        <td class="py-1.5 text-right">${formatarNumero(l.refugo)}</td>
+                    </tr>`;
+                });
+            });
+
+            html += '</tbody></table>';
+            conteudo.innerHTML = html;
+        }
 
         function filtrarListaProdutos() {
             const termo = document.getElementById('filtro_modal_produtos').value.toLowerCase();
