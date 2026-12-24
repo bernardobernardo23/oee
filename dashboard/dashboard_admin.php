@@ -290,13 +290,13 @@ try {
 
     // 8. Pareto de Motivos de Parada
     $stmt_pareto = $pdo->prepare("
-        SELECT m.descricao as motivo, SUM(ap.minutos_parados) as total_minutos 
+        SELECT m.id as motivo_id, m.descricao as motivo, SUM(ap.minutos_parados) as total_minutos 
         FROM apontamento_paradas ap 
         JOIN apontamentos a ON ap.apontamento_id = a.id 
         JOIN motivos_parada m ON ap.motivo_id = m.id 
         JOIN linhas l ON a.linha_id = l.id
         WHERE MONTH(a.data_registro) = ? AND YEAR(a.data_registro) = ? {$sql_fabrica}
-        GROUP BY m.descricao ORDER BY total_minutos DESC
+        GROUP BY m.id, m.descricao ORDER BY total_minutos DESC
     ");
     $stmt_pareto->execute($params_mensal);
     $dados_pareto_bruto = $stmt_pareto->fetchAll(PDO::FETCH_ASSOC);
@@ -305,8 +305,10 @@ try {
     $labels_pareto = [];
     $data_pareto_minutos = [];
     $data_pareto_porcentagem = [];
+    $ids_pareto = []; // id do motivo de cada barra -- clique abre o rastreio filtrado
     $acumulado_pareto = 0;
     foreach ($dados_pareto_bruto as $row) {
+        $ids_pareto[] = (int)$row['motivo_id'];
         $labels_pareto[] = $row['motivo'];
         $data_pareto_minutos[] = (int)$row['total_minutos'];
         $acumulado_pareto += (int)$row['total_minutos'];
@@ -316,13 +318,13 @@ try {
 
     // 9. Matriz de Ofensores
     $stmt_matriz = $pdo->prepare("
-        SELECT l.login as linha, m.descricao as motivo, m.tipo, m.responsabilidade, SUM(ap.minutos_parados) as total_minutos 
+        SELECT l.id as linha_id, m.id as motivo_id, l.login as linha, m.descricao as motivo, m.tipo, m.responsabilidade, SUM(ap.minutos_parados) as total_minutos 
         FROM apontamento_paradas ap 
         JOIN apontamentos a ON ap.apontamento_id = a.id 
         JOIN linhas l ON a.linha_id = l.id 
         JOIN motivos_parada m ON ap.motivo_id = m.id 
         WHERE MONTH(a.data_registro) = ? AND YEAR(a.data_registro) = ? {$sql_fabrica}
-        GROUP BY l.login, m.descricao, m.tipo, m.responsabilidade 
+        GROUP BY l.id, l.login, m.id, m.descricao, m.tipo, m.responsabilidade 
         ORDER BY l.login ASC, total_minutos DESC
     ");
     $stmt_matriz->execute($params_mensal);
@@ -330,6 +332,16 @@ try {
 } catch (PDOException $e) {
     die("Erro ao gerar relatórios: " . $e->getMessage());
 }
+
+// Rótulo do recorte mensal (período + escopo) pro modal de rastreio de paradas
+if ($linha_filtro) {
+    $label_escopo_mensal = 'Linha ' . strtoupper((string)$nome_linha_filtro);
+} elseif ($fabrica_filtro) {
+    $label_escopo_mensal = 'Fábrica ' . $fabrica_filtro;
+} else {
+    $label_escopo_mensal = 'Todas as fábricas';
+}
+$label_recorte_mensal = $meses_nomes[$mes_filtro] . '/' . $ano_filtro . ' · ' . $label_escopo_mensal;
 ?>
 <!DOCTYPE html>
 <html lang="pt-br">
@@ -606,14 +618,22 @@ try {
                 <div class="relative h-80 w-full"><canvas id="graficoProducao"></canvas></div>
             </div>
 
-            <h2 class="text-lg font-black text-gray-800 mb-4 border-b border-gray-300 pb-2">Gestão de Ofensores e Paradas</h2>
+            <div class="flex flex-wrap justify-between items-center gap-2 mb-4 border-b border-gray-300 pb-2">
+                <h2 class="text-lg font-black text-gray-800">Gestão de Ofensores e Paradas</h2>
+                <button type="button" onclick="abrirRastreioParadas({})" class="text-xs bg-white hover:bg-slate-100 text-slate-700 font-bold px-3 py-1.5 rounded-lg transition-colors border border-slate-300 flex items-center gap-1">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 2m6-2a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                    </svg>
+                    Rastrear paradas por dia e OP
+                </button>
+            </div>
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
                 <div class="bg-white p-6 rounded-xl shadow border border-gray-200">
                     <h3 class="text-sm font-bold text-gray-600 mb-2">Minutos Parados por Linha</h3>
                     <div class="relative h-72 w-full"><canvas id="graficoParadasLinha"></canvas></div>
                 </div>
                 <div class="bg-white p-6 rounded-xl shadow border border-gray-200">
-                    <h3 class="text-sm font-bold text-gray-600 mb-4">Causa x Frequência</h3>
+                    <h3 class="text-sm font-bold text-gray-600 mb-4">Causa x Frequência <span class="text-xs font-semibold text-gray-400">(clique na barra para rastrear)</span></h3>
                     <div class="relative h-72 w-full"><canvas id="graficoPareto"></canvas></div>
                 </div>
             </div>
@@ -660,7 +680,7 @@ try {
 
             <div class="bg-white rounded-xl shadow border border-gray-200 overflow-hidden">
                 <div class="p-4 border-b bg-gray-50 flex justify-between items-center">
-                    <h3 class="font-bold text-gray-800">Matriz de Ofensores: Linha x Motivo x Minutos</h3>
+                    <h3 class="font-bold text-gray-800">Matriz de Ofensores: Linha x Motivo x Minutos <span class="text-xs font-semibold text-gray-400">(clique para rastrear)</span></h3>
                 </div>
                 <div class="overflow-x-auto max-h-96 overflow-y-auto">
                     <table class="w-full text-left border-collapse">
@@ -673,7 +693,7 @@ try {
                         </thead>
                         <tbody class="text-sm divide-y divide-gray-100">
                             <?php foreach ($matriz_ofensores as $row): ?>
-                                <tr class="hover:bg-red-50">
+                                <tr class="hover:bg-red-50 cursor-pointer" onclick="abrirRastreioParadas({linha_modal: <?= (int)$row['linha_id'] ?>, motivo_id: <?= (int)$row['motivo_id'] ?>})">
                                     <td class="p-3 font-black text-blue-600 uppercase"><?= htmlspecialchars($row['linha']) ?></td>
                                     <td class="p-3 font-bold text-gray-700 text-xs"><?= htmlspecialchars($row['motivo']) ?></td>
                                     <td class="p-3 text-right font-black text-red-600"><?= number_format($row['total_minutos'], 0, ',', '.') ?>m</td>
@@ -756,6 +776,58 @@ try {
             </div>
             <div id="detalhe_produto_conteudo" class="overflow-y-auto max-h-[60vh] bg-white p-5"></div>
         </div>
+    </dialog>
+
+    <!-- Rastreio de paradas: dia -> OP -> motivo (preenchido via fetch) -->
+    <dialog id="modal_paradas" class="p-0 rounded-[1.5rem] shadow-2xl border border-slate-100 w-[95%] max-w-3xl bg-white backdrop:bg-slate-900/60 m-auto overflow-hidden">
+        <div class="bg-slate-50 border-b border-slate-100 p-5 flex justify-between items-center">
+            <div>
+                <h3 class="text-base font-black text-slate-800 uppercase tracking-wide">Rastreio de Paradas</h3>
+                <p class="text-xs font-bold text-slate-400 mt-0.5"><?= htmlspecialchars($label_recorte_mensal) ?> · clique em uma OP para ver os detalhes</p>
+            </div>
+            <button type="button" onclick="this.closest('dialog').close()" class="w-9 h-9 border-2 border-slate-800 rounded-[10px] flex items-center justify-center text-slate-700 hover:bg-slate-100 transition-colors shrink-0">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"></path>
+                </svg>
+            </button>
+        </div>
+        <div class="p-5 border-b border-slate-100 bg-white grid grid-cols-1 md:grid-cols-2 gap-3">
+            <label class="block">
+                <span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Motivo</span>
+                <select id="filtro_paradas_motivo" onchange="carregarRastreioParadas()" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold bg-slate-50">
+                    <option value="">Todos os motivos</option>
+                    <?php foreach ($dados_pareto_bruto as $mot): ?>
+                        <option value="<?= (int)$mot['motivo_id'] ?>"><?= htmlspecialchars($mot['motivo']) ?> (<?= number_format($mot['total_minutos'], 0, ',', '.') ?> min)</option>
+                    <?php endforeach; ?>
+                </select>
+            </label>
+            <label class="block">
+                <span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Linha</span>
+                <select id="filtro_paradas_linha" onchange="carregarRastreioParadas()" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold bg-slate-50">
+                    <option value="">Todas as linhas</option>
+                    <?php foreach ($dados_parada_linha as $lin): ?>
+                        <option value="<?= (int)$lin['linha_id'] ?>"><?= htmlspecialchars(strtoupper($lin['linha'])) ?> (<?= number_format($lin['total_minutos'], 0, ',', '.') ?> min)</option>
+                    <?php endforeach; ?>
+                </select>
+            </label>
+        </div>
+        <div id="paradas_conteudo" class="overflow-y-auto max-h-[55vh] bg-white p-5"></div>
+    </dialog>
+
+    <!-- Detalhe de uma OP (abre por cima do modal de paradas ou de produtos) -->
+    <dialog id="modal_detalhe_op" class="p-0 rounded-[1.5rem] shadow-2xl border border-slate-100 w-[95%] max-w-3xl bg-white backdrop:bg-slate-900/60 m-auto overflow-hidden">
+        <div class="bg-slate-50 border-b border-slate-100 p-5 flex justify-between items-center">
+            <div class="min-w-0">
+                <h3 id="detalhe_op_titulo" class="text-base font-black text-slate-800 uppercase tracking-wide truncate">OP</h3>
+                <p id="detalhe_op_subtitulo" class="text-xs font-bold text-slate-400 mt-0.5"></p>
+            </div>
+            <button type="button" onclick="this.closest('dialog').close()" class="w-9 h-9 border-2 border-slate-800 rounded-[10px] flex items-center justify-center text-slate-700 hover:bg-slate-100 transition-colors shrink-0">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"></path>
+                </svg>
+            </button>
+        </div>
+        <div id="detalhe_op_conteudo" class="overflow-y-auto max-h-[70vh] bg-white p-5"></div>
     </dialog>
     <script>
         // Graficos Gerais (Mundo)
@@ -858,6 +930,7 @@ try {
             }
         });
 
+        const idsPareto = <?= json_encode($ids_pareto) ?>;
         new Chart(document.getElementById('graficoPareto').getContext('2d'), {
             type: 'bar',
             data: {
@@ -895,6 +968,15 @@ try {
                             drawOnChartArea: false
                         }
                     }
+                },
+                // Clique num motivo abre o rastreio de paradas filtrado por ele
+                onClick: (event, elements) => {
+                    if (elements.length > 0) {
+                        abrirRastreioParadas({ motivo_id: idsPareto[elements[0].index] });
+                    }
+                },
+                onHover: (event, chartElement) => {
+                    event.native.target.style.cursor = chartElement[0] ? 'pointer' : 'default';
                 }
             }
         });
@@ -934,10 +1016,11 @@ try {
 
         const idsProdutosTop10 = <?= json_encode($ids_produtos) ?>;
 
+        // Escapa também aspas: o valor pode ir dentro de atributo (onclick)
         function escaparHtml(valor) {
-            const div = document.createElement('div');
-            div.textContent = valor == null ? '' : String(valor);
-            return div.innerHTML;
+            return (valor == null ? '' : String(valor))
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
         }
 
         function formatarNumero(n) {
@@ -1013,7 +1096,7 @@ try {
                     html += `
                     <tr class="text-xs text-slate-500">
                         <td></td>
-                        <td class="py-1.5 pr-3"><span class="font-bold text-slate-700">${escaparHtml(l.linha)}</span> · OP ${escaparHtml(l.op)}</td>
+                        <td class="py-1.5 pr-3"><span class="font-bold text-slate-700">${escaparHtml(l.linha)}</span> · ${linkOp(l.op)}</td>
                         <td class="py-1.5 pr-3 text-right font-bold">${formatarNumero(l.boas)}</td>
                         <td class="py-1.5 text-right">${formatarNumero(l.refugo)}</td>
                     </tr>`;
@@ -1021,6 +1104,189 @@ try {
             });
 
             html += '</tbody></table>';
+            conteudo.innerHTML = html;
+        }
+
+        function formatarMinutos(min) {
+            const h = Math.floor(min / 60), m = min % 60;
+            return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
+        }
+
+        // Número de OP clicável -> abre o detalhe da OP
+        function linkOp(numeroOp) {
+            return `<button type="button" onclick="abrirDetalheOp(${escaparHtml(JSON.stringify(numeroOp))})" class="font-bold text-blue-600 underline decoration-blue-300 hover:text-blue-800">OP ${escaparHtml(numeroOp)}</button>`;
+        }
+
+        // ------------------------------------------------------------
+        // Rastreio de paradas (recorte mensal): dia -> OP -> motivos
+        // ------------------------------------------------------------
+        function abrirRastreioParadas(filtros) {
+            document.getElementById('filtro_paradas_motivo').value = filtros.motivo_id ? String(filtros.motivo_id) : '';
+            document.getElementById('filtro_paradas_linha').value = filtros.linha_modal ? String(filtros.linha_modal) : '';
+            const modal = document.getElementById('modal_paradas');
+            if (!modal.open) modal.showModal();
+            carregarRastreioParadas();
+        }
+
+        let requisicaoParadas = 0; // descarta respostas atrasadas se o filtro mudar rápido
+        async function carregarRastreioParadas() {
+            const conteudo = document.getElementById('paradas_conteudo');
+            conteudo.innerHTML = '<div class="p-6 text-center text-slate-400 font-bold">Carregando...</div>';
+
+            // Mesmo mês/ano e fábrica/linha da página (parâmetros da URL)
+            const params = new URLSearchParams(window.location.search);
+            params.set('mes', mesSelecionado);
+            params.set('ano', anoSelecionado);
+            const motivo = document.getElementById('filtro_paradas_motivo').value;
+            const linha = document.getElementById('filtro_paradas_linha').value;
+            if (motivo) params.set('motivo_id', motivo);
+            if (linha) params.set('linha_modal', linha);
+
+            const minhaRequisicao = ++requisicaoParadas;
+            let dados;
+            try {
+                const resp = await fetch('dashboard_paradas_detalhe.php?' + params.toString());
+                dados = await resp.json();
+                if (!resp.ok) throw new Error(dados.erro || 'Erro ao carregar.');
+            } catch (e) {
+                if (minhaRequisicao !== requisicaoParadas) return;
+                conteudo.innerHTML = '<div class="p-6 text-center text-rose-500 font-bold bg-rose-50 rounded-xl border border-rose-200">' + escaparHtml(e.message) + '</div>';
+                return;
+            }
+            if (minhaRequisicao !== requisicaoParadas) return;
+
+            if (dados.dias.length === 0) {
+                conteudo.innerHTML = '<div class="p-6 text-center text-slate-400 font-bold">Nenhuma parada registrada com esses filtros no período.</div>';
+                return;
+            }
+
+            const maiorDia = Math.max(...dados.dias.map(d => d.minutos), 1);
+            let html = `
+                <div class="grid grid-cols-3 gap-3 mb-5">
+                    <div class="border border-slate-200 rounded-xl p-3"><p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Tempo parado</p><p class="text-xl font-black text-rose-600">${formatarMinutos(dados.total_minutos)}</p><p class="text-[10px] font-bold text-slate-400">${formatarNumero(dados.total_minutos)} min</p></div>
+                    <div class="border border-slate-200 rounded-xl p-3"><p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Dias com parada</p><p class="text-xl font-black text-slate-800">${dados.qtd_dias}</p></div>
+                    <div class="border border-slate-200 rounded-xl p-3"><p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">OPs afetadas</p><p class="text-xl font-black text-slate-800">${dados.qtd_ops}</p></div>
+                </div>
+                <table class="w-full text-left text-sm border-collapse">
+                    <thead class="text-slate-500 text-[10px] uppercase tracking-wider font-bold border-b border-slate-200">
+                        <tr><th class="py-2 pr-3">Dia</th><th class="py-2 pr-3">Linha / OP / Motivo</th><th class="py-2 text-right">Parado</th></tr>
+                    </thead>
+                    <tbody>`;
+
+            dados.dias.forEach(dia => {
+                const largura = Math.round((dia.minutos / maiorDia) * 100);
+                html += `
+                    <tr class="border-t border-slate-200 bg-slate-50">
+                        <td class="py-2 pr-3 font-black text-slate-800 whitespace-nowrap">${escaparHtml(dia.data)}</td>
+                        <td class="py-2 pr-3"><div class="h-1.5 bg-slate-200 rounded-full"><div class="h-1.5 bg-rose-500 rounded-full" style="width:${largura}%"></div></div></td>
+                        <td class="py-2 text-right font-black text-rose-600 whitespace-nowrap">${formatarMinutos(dia.minutos)}</td>
+                    </tr>`;
+                dia.ops.forEach(op => {
+                    html += `
+                    <tr class="text-xs">
+                        <td></td>
+                        <td class="pt-2 pr-3"><span class="font-bold text-slate-700">${escaparHtml(op.linha)}</span> · ${linkOp(op.op)}</td>
+                        <td class="pt-2 text-right font-bold text-slate-700 whitespace-nowrap">${formatarMinutos(op.minutos)}</td>
+                    </tr>`;
+                    op.motivos.forEach(m => {
+                        html += `
+                    <tr class="text-[11px] text-slate-500">
+                        <td></td>
+                        <td class="py-0.5 pr-3 pl-4">${escaparHtml(m.motivo)}${m.planejada ? ' <span class="text-[9px] font-bold uppercase text-slate-400 border border-slate-200 rounded px-1">planejada</span>' : ''}</td>
+                        <td class="py-0.5 text-right whitespace-nowrap">${formatarMinutos(m.minutos)}</td>
+                    </tr>`;
+                    });
+                });
+            });
+
+            html += '</tbody></table>';
+            conteudo.innerHTML = html;
+        }
+
+        // ------------------------------------------------------------
+        // Detalhe de uma OP: dados, produtos e todos os turnos
+        // ------------------------------------------------------------
+        async function abrirDetalheOp(numeroOp) {
+            const modal = document.getElementById('modal_detalhe_op');
+            const conteudo = document.getElementById('detalhe_op_conteudo');
+            document.getElementById('detalhe_op_titulo').textContent = 'OP ' + numeroOp;
+            document.getElementById('detalhe_op_subtitulo').textContent = 'Carregando...';
+            conteudo.innerHTML = '';
+            if (!modal.open) modal.showModal();
+
+            let dados;
+            try {
+                const resp = await fetch('dashboard_op_detalhe.php?op=' + encodeURIComponent(numeroOp));
+                dados = await resp.json();
+                if (!resp.ok) throw new Error(dados.erro || 'Erro ao carregar.');
+            } catch (e) {
+                document.getElementById('detalhe_op_subtitulo').textContent = '';
+                conteudo.innerHTML = '<div class="p-6 text-center text-rose-500 font-bold bg-rose-50 rounded-xl border border-rose-200">' + escaparHtml(e.message) + '</div>';
+                return;
+            }
+
+            const op = dados.op;
+            document.getElementById('detalhe_op_subtitulo').textContent = op
+                ? [op.linha, op.status].filter(Boolean).join(' · ')
+                : 'OP não encontrada no cadastro (só os turnos registrados)';
+
+            let html = '';
+            if (op) {
+                const campos = [
+                    ['Status', op.status], ['Linha', op.linha], ['Data planejada', op.data_planejada],
+                    ['Criada em', op.data_criado], ['Programada por', op.criador],
+                    ['Separação', op.data_separacao], ['Formulação', op.data_formulacao]
+                ];
+                html += '<div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">';
+                campos.forEach(([rotulo, valor]) => {
+                    html += `<div class="border border-slate-200 rounded-xl p-3 min-w-0"><p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">${rotulo}</p><p class="text-sm font-black text-slate-800 truncate">${escaparHtml(valor || '—')}</p></div>`;
+                });
+                html += '</div>';
+
+                if (dados.produtos.length) {
+                    html += `<p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">Produtos</p>
+                        <table class="w-full text-left text-sm border-collapse mb-5">
+                            <thead class="text-slate-500 text-[10px] uppercase tracking-wider font-bold border-b border-slate-200">
+                                <tr><th class="py-2 pr-3">Produto</th><th class="py-2 pr-3 text-right">Planejado</th><th class="py-2 text-right">Apontado</th></tr>
+                            </thead><tbody class="divide-y divide-slate-100">`;
+                    dados.produtos.forEach(p => {
+                        html += `<tr><td class="py-2 pr-3"><span class="font-black text-slate-500 mr-1">[${escaparHtml(p.codigo)}]</span><span class="font-bold text-slate-800">${escaparHtml(p.descricao)}</span></td>
+                            <td class="py-2 pr-3 text-right font-bold">${formatarNumero(p.quantidade_planejada)}</td>
+                            <td class="py-2 text-right font-black text-emerald-600">${formatarNumero(p.quantidade_apontada || 0)}</td></tr>`;
+                    });
+                    html += '</tbody></table>';
+                }
+            }
+
+            html += `
+                <div class="grid grid-cols-3 gap-3 mb-3">
+                    <div class="border border-slate-200 rounded-xl p-3"><p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Produzido (boas)</p><p class="text-lg font-black text-emerald-600">${formatarNumero(dados.total_boas)}</p></div>
+                    <div class="border border-slate-200 rounded-xl p-3"><p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Refugo</p><p class="text-lg font-black text-rose-600">${formatarNumero(dados.total_refugo)}</p></div>
+                    <div class="border border-slate-200 rounded-xl p-3"><p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Tempo parado</p><p class="text-lg font-black text-rose-600">${formatarMinutos(dados.total_parado)}</p></div>
+                </div>
+                <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-2">Turnos (${dados.turnos.length})</p>`;
+
+            if (!dados.turnos.length) {
+                html += '<div class="p-4 text-center text-slate-400 font-bold border border-slate-200 rounded-xl">Nenhum turno apontado para esta OP.</div>';
+            }
+            dados.turnos.forEach(t => {
+                const horario = t.inicio ? `${t.inicio}${t.fim ? ' – ' + t.fim : ' (em andamento)'}` : '';
+                html += `
+                    <div class="border border-slate-200 rounded-xl p-3 mb-2">
+                        <div class="flex flex-wrap justify-between gap-2">
+                            <div class="text-sm"><span class="font-black text-slate-800">${escaparHtml(t.data)}</span> <span class="text-slate-500 font-semibold">${escaparHtml(horario)}</span> · <span class="font-bold text-slate-700">${escaparHtml(t.linha)}</span> · <span class="text-slate-500">${escaparHtml(t.operador)}</span></div>
+                            <div class="text-xs font-bold whitespace-nowrap"><span class="text-emerald-600">${formatarNumero(t.boas)} boas</span> · <span class="text-rose-500">${formatarNumero(t.refugo)} refugo</span>${t.oee !== null ? ` · <span class="text-slate-700">OEE ${t.oee.toLocaleString('pt-BR', {maximumFractionDigits: 1})}%</span>` : ''}</div>
+                        </div>`;
+                if (t.interrompido) {
+                    html += `<p class="text-xs font-bold text-amber-700 mt-1">Interrompido (troca de OP)${t.motivo_interrupcao ? ': ' + escaparHtml(t.motivo_interrupcao) : ''}</p>`;
+                }
+                if (t.paradas.length) {
+                    html += `<div class="mt-2 text-xs text-slate-600"><span class="font-bold text-rose-600">Parado ${formatarMinutos(t.minutos_parados)}:</span> ` +
+                        t.paradas.map(p => `${escaparHtml(p.motivo)} (${formatarMinutos(p.minutos)})`).join(' · ') + '</div>';
+                }
+                html += '</div>';
+            });
+
             conteudo.innerHTML = html;
         }
 
